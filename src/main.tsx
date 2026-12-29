@@ -5,7 +5,7 @@ import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight,
   LayoutGrid, RotateCcw, Trophy, X,
 } from 'lucide-react'
-import { lessonSections, questions, randomizeSession, type Question } from './questions'
+import { lessonSections, questions, randomizeSession, wholeLessonQuestions, type Question } from './questions'
 import { SceneExercise } from './scene-exercise'
 import { AxisOption, InterfaceExercise, MatchExercise } from './visual-exercises'
 import { courseModules } from './course'
@@ -209,7 +209,7 @@ function App() {
   const resultTitle = resultTopic?.title ?? result?.name
   const retryItems = resultLesson?.section
     ? resultTopic?.questions
-    : resultSections?.flatMap(section => section.questions)
+    : resultLesson ? wholeLessonQuestions(resultLesson.day) : undefined
 
   return <MotionConfig reducedMotion="user">
     <div className="shell">
@@ -318,7 +318,7 @@ function App() {
             </> : focusedLesson && (() => {
               const lesson = courseModules[selectedModule].topics[(focusedLesson - 1) % 10]
               const sections = lessonSections[focusedLesson] ?? []
-              const items = sections.flatMap(section => section.questions)
+              const items = wholeLessonQuestions(focusedLesson)
               return <>
                 <button className="text-button catalog-back" onClick={() => setCatalogLevel('lessons')}>
                   <ArrowLeft size={16} aria-hidden="true" /> Lekcje
@@ -391,18 +391,17 @@ function App() {
             {active.kind === 'scene' && <SceneExercise draftId={draftId} goal={active.action} numericScale={active.numericScale} done={Boolean(currentAnswer)} onComplete={() => record(true)} />}
             <div className={`feedback-reveal${currentAnswer ? ' feedback-open' : ''}`}>
               <div className="feedback-content">
-                {currentAnswer && <>
-                  <div className={`explanation ${currentAnswer.correct ? 'feedback-correct' : 'feedback-incorrect'}`} role="status">
-                    <strong>{currentAnswer.correct ? <Check size={17} /> : <X size={16} />}{currentAnswer.correct ? 'Zaliczone' : 'Niezaliczone'}</strong><p>{active.explanation}</p>
-                  </div>
-                  {active.kind !== 'choice' && <div className="question-actions quiz-actions">{advanceButton}</div>}
-                </>}
+                {currentAnswer && <div className={`explanation ${currentAnswer.correct ? 'feedback-correct' : 'feedback-incorrect'}`} role="status">
+                  <strong>{currentAnswer.correct ? <Check size={17} /> : <X size={16} />}{currentAnswer.correct ? 'Zaliczone' : 'Niezaliczone'}</strong><p>{active.explanation}</p>
+                </div>}
               </div>
             </div>
-            {active.kind === 'choice' && <div className="question-actions quiz-actions">
-              {!currentAnswer && <p className="keyboard-hint"><span><kbd>1</kbd>{'\u2009–\u2009'}<kbd>4</kbd> wybierz</span><span><kbd>Enter</kbd> sprawdź</span></p>}
-              {currentAnswer ? advanceButton
-                : <button className="button primary" disabled={selected === null} onClick={() => { confirm(); mainRef.current?.focus() }}>Sprawdź <ArrowRight size={17} /></button>}
+            {(active.kind === 'choice' || active.kind === 'region' || currentAnswer) && <div className="question-actions quiz-actions">
+              {!currentAnswer && (active.kind === 'choice'
+                ? <p className="keyboard-hint"><span><kbd>1</kbd>{'\u2009–\u2009'}<kbd>4</kbd> wybierz</span><span><kbd>Enter</kbd> sprawdź</span></p>
+                : <p className="diagram-hint">Kliknij obszar, aby sprawdzić odpowiedź.</p>)}
+              {currentAnswer ? advanceButton : active.kind === 'choice' &&
+                <button className="button primary" disabled={selected === null} onClick={() => { confirm(); mainRef.current?.focus() }}>Sprawdź <ArrowRight size={17} /></button>}
             </div>}
           </motion.section>
           </AnimatePresence>
@@ -436,13 +435,22 @@ function App() {
             </header>
             <div className="progress-track"><div style={{ width: `${correctAnswers.length / Math.max(1, result.answers.length) * 100}%` }} /></div>
             <ul className="result-answers" aria-label="Wyniki poszczególnych zadań">
-              {result.answers.map(answer => <li key={answer.id}>
-                <strong>{answer.prompt ?? questionMap.get(answer.id)?.prompt ?? 'Zadanie z wcześniejszej wersji quizu'}</strong>
-                <span className={`result-mark ${answer.correct ? 'result-mark-correct' : 'result-mark-incorrect'}`}
-                  role="img" aria-label={answer.correct ? 'Zaliczone' : 'Niezaliczone'}>
-                  {answer.correct ? <Check size={17} aria-hidden="true" /> : <X size={17} aria-hidden="true" />}
-                </span>
-              </li>)}
+              {result.answers.map(answer => {
+                const question = questionMap.get(answer.id)
+                const option = question?.kind === 'choice' ? question.options[question.answer] : undefined
+                return <li key={answer.id}>
+                  <div>
+                    <strong>{answer.prompt ?? question?.prompt ?? 'Zadanie z wcześniejszej wersji quizu'}</strong>
+                    {!answer.correct && question && <p className="result-correction">
+                      <b>Poprawna odpowiedź</b> {typeof option === 'string' ? option : question.explanation}
+                    </p>}
+                  </div>
+                  <span className={`result-mark ${answer.correct ? 'result-mark-correct' : 'result-mark-incorrect'}`}
+                    role="img" aria-label={answer.correct ? 'Zaliczone' : 'Niezaliczone'}>
+                    {answer.correct ? <Check size={17} aria-hidden="true" /> : <X size={17} aria-hidden="true" />}
+                  </span>
+                </li>
+              })}
             </ul>
           </section>
         </div>}

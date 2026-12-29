@@ -551,6 +551,53 @@ test('lesson 2 shortcut topic contains one practical exercise for each key or ax
   ])
 })
 
+test('whole lessons omit repeated tasks while keeping distinct practice and topic quizzes', () => {
+  const first = questions.wholeLessonQuestions(1)
+  const firstActions = first.filter(question => question.kind === 'scene').map(question => question.action)
+  assert.equal(firstActions.length, new Set(firstActions).size)
+  assert.equal(first.find(question => question.action === 'scale').numericScale, 1.5)
+  assert.ok(first.some(question => question.kind === 'region' && question.target === 'viewport'))
+  assert.equal(first.filter(question => ['l01-viewport', 'l01-ui-viewport'].includes(question.id)).length, 1)
+  assert.equal(first.filter(question => ['l01-location', 'l01-item-location'].includes(question.id)).length, 1)
+
+  const second = questions.wholeLessonQuestions(2)
+  assert.deepEqual(second.filter(question => question.action?.startsWith('shortcut-')).map(question => question.action), [
+    'shortcut-extend-selection', 'shortcut-box-select', 'shortcut-grab',
+  ])
+  for (const action of ['enter-edit-mode', 'enter-object-mode', 'mesh-vertex', 'xray-enable', 'xray-visible', 'xray-all', 'move-vertex-X', 'move-vertex-X-2']) {
+    assert.ok(second.some(question => question.action === action), action)
+  }
+})
+
+test('renaming the cube in Edit Mode completes the rename exercise', t => {
+  const viewport = mountViewport('rename')
+  t.after(viewport.close)
+  viewport.pick(2)
+  viewport.key('F2')
+  viewport.rename('Inny stożek')
+  viewport.key('Enter')
+  assert.equal(viewport.completions(), 0)
+  viewport.pick(1)
+  viewport.key('Tab')
+  assert.equal(viewport.scene().editMode, true)
+  viewport.key('F2')
+  viewport.rename('Nowa kostka')
+  viewport.key('Enter')
+  assert.equal(viewport.draft().bodies[0].name, 'Nowa kostka')
+  assert.equal(viewport.completions(), 1)
+})
+
+test('only Alt+A clears the selection during the lesson 1 deselect exercise', t => {
+  const viewport = mountViewport('none')
+  t.after(viewport.close)
+  viewport.pick(null)
+  assert.ok(viewport.draft().bodies.every(body => body.selected))
+  assert.equal(viewport.completions(), 0)
+  viewport.key('KeyA', { altKey: true })
+  assert.ok(viewport.draft().bodies.every(body => !body.selected))
+  assert.equal(viewport.completions(), 1)
+})
+
 test('the Tab shortcut exercise distinguishes keyboard use from the toolbar', t => {
   const viewport = mountViewport('shortcut-tab')
   t.after(viewport.close)

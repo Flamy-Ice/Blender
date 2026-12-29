@@ -490,6 +490,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
         return
       }
       change(bodies.map(body => body.id === selected.id ? { ...body, name: input.trim() } : body))
+      if (selected.id === 1) mark('rename')
     } else if (menu === 'scale' && selected) {
       if (!(scalePreview > 0 && scalePreview <= 8 && scalePreview !== 1)) {
         setStatus('Wpisz mnożnik większy od 0 i nie większy niż 8, różny od 1.')
@@ -497,7 +498,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
       }
       change(rendered)
     } else return
-    if (!editMode && (menu !== 'scale' || numericScale === undefined || (input && scalePreview === numericScale))) mark(menu)
+    if (menu !== 'rename' && !editMode && (menu !== 'scale' || numericScale === undefined || (input && scalePreview === numericScale))) mark(menu)
     closeMenu()
     return true
   }
@@ -823,11 +824,10 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
             return
           }
           if (menu) { closeMenu(); return }
-          if (editMode) return
+          if (editMode || (goal === 'none' && !done && id === null)) return
           setBodies(bodies.map(body => ({ ...body, selected: body.id === id })))
           setSelectedVertices([])
           if (id !== null) mark('select')
-          else if (selected) mark('none')
         }} />
       {box && <div className="viewport-selection-box" aria-hidden="true" style={{
         left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top,

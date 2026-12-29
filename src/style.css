@@ -811,6 +811,7 @@ kbd {
 }
 .keyboard-hint > span { white-space: nowrap; }
 .quiz-actions .primary { min-width: 124px; }
+.question .diagram-hint { display: flex; align-items: center; min-height: 44px; margin: 0 auto 0 0; font-size: 12px; color: var(--muted); }
 
 @media (max-width: 430px) {
   .question .quiz-actions:has(.keyboard-hint) { flex-direction: column-reverse; align-items: stretch; }
@@ -835,6 +836,8 @@ kbd {
   background: rgba(255, 255, 255, 0.02);
 }
 .result-answers strong { color: var(--text); font-size: 14.5px; font-weight: 500; line-height: 1.4; }
+.result-correction { margin: 5px 0 0; color: var(--text-soft); font-size: 13.5px; line-height: 1.45; }
+.result-correction b { display: block; color: var(--ok); font-weight: 600; }
 .result-mark {
   display: grid;
   place-items: center;
@@ -951,10 +954,10 @@ kbd {
   display: grid;
   width: 100%;
   gap: 4px;
-  grid-template-columns: minmax(0, 3fr) minmax(105px, 1fr);
+  grid-template-columns: minmax(0, 3fr) minmax(132px, 1fr);
   grid-template-areas: "tabs tabs" "view objects" "view properties" "time properties";
   grid-template-rows: auto minmax(min-content, 1fr) minmax(min-content, 1fr) auto;
-  min-height: clamp(232px, 33dvh, 280px);
+  min-height: 240px;
   background: #0b0d12;
   border: 1px solid var(--line-strong);
   border-radius: 12px;
@@ -983,7 +986,7 @@ kbd {
   border-color: var(--err);
   box-shadow: inset 0 0 0 1px var(--err);
 }
-.sketch-workspaces, .sketch-tools, .sketch-timeline { display: flex; gap: 8px; align-items: center; font-size: 11px; }
+.sketch-workspaces, .sketch-tools, .sketch-timeline { display: flex; gap: 7px; align-items: center; font-size: 12px; }
 .sketch-workspaces { grid-area: tabs; flex-wrap: wrap; padding: 7px 8px; }
 .sketch-workspaces strong { padding: 3px 7px; background: rgba(255, 255, 255, 0.12); border-radius: 4px; }
 .sketch-viewport { grid-area: view; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
@@ -999,7 +1002,7 @@ kbd {
   contain: size;
   background: radial-gradient(ellipse at 50% 24%, #2d313d, #1c1f28);
 }
-.sketch-outliner, .sketch-properties { display: grid; align-content: start; gap: 6px; padding: 8px; font-size: 11px; }
+.sketch-outliner, .sketch-properties { display: grid; align-content: start; gap: 4px; padding: 6px; font-size: 12px; }
 .sketch-outliner { grid-area: objects; }
 .sketch-outliner span { margin-left: 5px; }
 .sketch-outliner span svg:last-child { margin-left: auto; }
@@ -1008,13 +1011,6 @@ kbd {
 .sketch-properties b { font-weight: 400; color: var(--muted); }
 .sketch-timeline { grid-area: time; flex-wrap: wrap; padding: 6px 8px; }
 .sketch-frames { display: flex; justify-content: space-between; flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 4px; }
-
-@media (min-width: 700px) and (min-height: 760px) {
-  .interface-sketch {
-    aspect-ratio: 16 / 9;
-    max-height: max(260px, calc(100dvh - 552px));
-  }
-}
 
 @media (max-height: 820px) {
   .quiz-main:not(:has(> .viewport-session)) { --quiz-padding: 10px; }
@@ -1200,7 +1196,6 @@ button.viewport-mode { border: 0; }
   .hero-art { inset-inline-start: 60%; opacity: 0.8; }
   .hero-perspective { --cube-size: clamp(52px, 16vw, 74px); }
   .match-models { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sketch-outliner, .sketch-properties { font-size: 10px; }
   .practice-bar { gap: 6px; font-size: 11px; }
   .viewport-shading { display: none; }
   .viewport-reset { margin-left: auto; }

@@ -54,7 +54,7 @@ const actionText: Record<Action, [string, string]> = {
   home: ['Dopasuj kadr do wszystkich obiektów na scenie.', 'Naciśnij Home.'],
   add: ['Dodaj nową bryłę z menu Add.', 'Naciśnij Shift + A i wybierz bryłę z menu Mesh.'],
   all: ['Zaznacz wszystkie obiekty na scenie.', 'Naciśnij A.'],
-  none: ['Odznacz wszystkie obiekty.', 'Naciśnij Alt + A.'],
+  none: ['Odznacz wszystkie obiekty za pomocą skrótu klawiaturowego.', 'Naciśnij Alt + A.'],
   delete: ['Usuń zaznaczoną kostkę ze sceny.', 'Naciśnij X i potwierdź usunięcie.'],
   rename: ['Nadaj zaznaczonej kostce nową nazwę.', 'Naciśnij F2, wpisz inną nazwę i zatwierdź Enterem.'],
   scale: ['Zmień skalę zaznaczonej kostki.', 'Naciśnij S, wpisz wartość inną niż 1 i zatwierdź Enterem.'],
@@ -80,13 +80,13 @@ type LessonSection = { number: number; title: string; questions: Question[] }
 export const lessonSections: Partial<Record<number, LessonSection[]>> = {
   1: [
     { number: 1, title: 'Przestrzeń 3D i współrzędne', questions: [
-      choice('depth', 'Jaki wymiar dochodzi przy przejściu od przestrzeni 2D do 3D?', [
+      choice('depth', 'Jaki trzeci wymiar dochodzi do szerokości i wysokości w przestrzeni 3D?', [
         'Głębokość', 'Szerokość', 'Wysokość', 'Przekątna',
       ], 'Dochodzi głębokość, czyli niezależny kierunek prostopadły do płaszczyzny 2D.'),
-      choice('axis-colors', 'Wskaż kolory trzech osi w Blenderze.', [
+      choice('axis-colors', 'Jakie kolory mają osie X, Y i Z w Blenderze?', [
         ['red', 'green', 'blue'], ['blue', 'green', 'red'], ['green', 'blue', 'red'], ['red', 'blue', 'green'],
       ], 'X jest czerwona, Y zielona, a Z niebieska.'),
-      choice('origin', 'Jakie współrzędne ma World Origin?', ['(0, 0, 0)', '(1, 1, 1)', '(0, 0, 1)', '(1, 0, 0)'], 'World Origin to początek układu współrzędnych: X = 0, Y = 0 i Z = 0.'),
+      choice('origin', 'Jakie współrzędne ma początek układu współrzędnych (World Origin)?', ['(0, 0, 0)', '(1, 1, 1)', '(0, 0, 1)', '(1, 0, 0)'], 'World Origin to początek układu współrzędnych: X = 0, Y = 0 i Z = 0.'),
     ] },
     { number: 2, title: 'Podstawowe pojęcia', questions: [
       choice('scene', 'Czym jest Scena (Scene)?', ['Przestrzenią zawierającą elementy projektu', 'Pojedynczym modelem w projekcie', 'Listą skrótów klawiaturowych', 'Jedną klatką animacji']),
@@ -96,7 +96,7 @@ export const lessonSections: Partial<Record<number, LessonSection[]>> = {
       choice('cursor', 'Czym jest 3D Cursor?', ['Znacznikiem w scenie, który m.in. wskazuje miejsce dodawania obiektów', 'Pozycją kursora myszy na ekranie', 'Środkiem kamery', 'Osią obrotu świata']),
       choice('object-mode', 'Czym jest Object Mode?', ['Trybem pracy z całymi obiektami', 'Trybem edycji pojedynczych wierzchołków', 'Trybem malowania tekstur', 'Trybem odtwarzania animacji']),
       choice('location', 'Czym jest Location?', ['Położeniem obiektu opisanym przez X, Y i Z', 'Kątem obrotu obiektu', 'Rozmiarem obiektu', 'Nazwą aktywnego układu narzędzi']),
-      choice('file-format', 'Czym jest .blend?', ['Natywnym formatem pliku projektu Blendera', 'Formatem pojedynczej tekstury', 'Nazwą domyślnego modelu', 'Rozszerzeniem filmu po renderze']),
+      choice('file-format', 'Czym jest format pliku .blend?', ['Natywnym formatem pliku projektu Blendera', 'Formatem pojedynczej tekstury', 'Nazwą domyślnego modelu', 'Rozszerzeniem filmu po renderze']),
     ] },
     { number: 3, title: 'Interfejs Blendera', questions: [
       choice('ui-viewport', 'Do czego służy 3D Viewport?', ['Do oglądania sceny i pracy z jej obiektami', 'Do przeglądania plików projektu', 'Do pracy z klatkami animacji', 'Do zmieniania układu całego interfejsu']),
@@ -142,7 +142,7 @@ export const lessonSections: Partial<Record<number, LessonSection[]>> = {
         'Materiały, tekstury i kolory',
         'Osie, współrzędne i jednostki',
       ], 'Podstawowe elementy siatki to wierzchołki (Vertices), krawędzie (Edges) i ściany (Faces).'),
-      lessonTwoChoice('mesh-objects', 'Która grupa zawiera wyłącznie przykłady obiektów siatkowych w Blenderze?', [
+      lessonTwoChoice('mesh-objects', 'Który zestaw składa się wyłącznie z obiektów siatkowych?', [
         'Kostka, kula UV i płaszczyzna',
         'Kostka, kamera i płaszczyzna',
         'Kula UV, światło i płaszczyzna',
@@ -177,13 +177,13 @@ export const lessonSections: Partial<Record<number, LessonSection[]>> = {
       lessonTwoChoice('mode-edit', 'Czym jest Edit Mode?', [
         'Trybem edycji elementów siatki', 'Trybem pracy z całymi obiektami', 'Trybem malowania tekstur', 'Trybem podglądu renderu',
       ], 'Edit Mode pozwala edytować wierzchołki, krawędzie i ściany zaznaczonego obiektu siatkowego.'),
-      lessonTwoChoice('mode-move', 'Jak działa przesuwanie w Edit Mode?', [
+      lessonTwoChoice('mode-move', 'Jak działa polecenie G w Edit Mode?', [
         'Przesuwa zaznaczone elementy siatki', 'Przesuwa cały obiekt', 'Przesuwa kursor 3D', 'Przesuwa widok 3D',
       ], 'G przesuwa zaznaczoną geometrię w Edit Mode. W Object Mode G przesuwa zaznaczony obiekt w całości.'),
       lessonTwoChoice('mode-scale', 'Jak działa skalowanie w Edit Mode?', [
         'Zmienia rozmiar zaznaczonej geometrii', 'Zmienia wartości Scale całego obiektu', 'Przybliża lub oddala widok 3D', 'Zmienia rozmiar siatki pomocniczej',
       ], 'W Edit Mode S skaluje zaznaczoną geometrię. Wartości Scale obiektu pozostają takie same.'),
-      lessonTwoChoice('mode-add', 'Jak działa dodawanie bryły w Edit Mode?', [
+      lessonTwoChoice('mode-add', 'Co się stanie, gdy dodasz bryłę w Edit Mode?', [
         'Bryła staje się częścią edytowanej siatki', 'Bryła powstaje jako osobny obiekt', 'Bryła zastępuje całą edytowaną siatkę', 'Bryła zastępuje zaznaczone elementy siatki',
       ], 'Dodana bryła staje się częścią siatki edytowanego obiektu. W Object Mode powstałby osobny obiekt.'),
       lessonTwoChoice('mode-delete', 'Jak działa usuwanie w Edit Mode?', [
@@ -220,12 +220,12 @@ export const lessonSections: Partial<Record<number, LessonSection[]>> = {
       },
       {
         id: 'l02-xray-visible', topic: courseModules[0].topics[1], kind: 'scene', action: 'xray-visible',
-        prompt: 'Zaznacz widoczne wierzchołki kostki. Przeciągnij ramkę dookoła kostki.',
+        prompt: 'Zaznacz widoczne wierzchołki kostki. Przytrzymaj lewy przycisk myszy i przeciągnij kursor tak, by objąć całą kostkę.',
         explanation: 'Gdy X-Ray jest wyłączony, ramka zaznaczania obejmuje tylko wierzchołki widoczne z bieżącego ujęcia.',
       },
       {
         id: 'l02-xray-all', topic: courseModules[0].topics[1], kind: 'scene', action: 'xray-all',
-        prompt: 'Zaznacz wszystkie wierzchołki kostki. Przeciągnij ramkę dookoła kostki.',
+        prompt: 'Zaznacz wszystkie wierzchołki kostki. Przytrzymaj lewy przycisk myszy i przeciągnij kursor tak, by objąć całą kostkę.',
         explanation: 'W trybie X-Ray ramka obejmuje wszystkie osiem wierzchołków, także te za powierzchnią kostki.',
       },
     ] },
@@ -273,6 +273,33 @@ function shortcutExercise(action: 'tab' | `select-${MeshSelectionMode}` | 'exten
 }
 
 export const questions = Object.values(lessonSections).flatMap(sections => sections?.flatMap(section => section.questions) ?? [])
+
+const repeatedChoiceIds = new Map([
+  ['l01-ui-viewport', 'l01-viewport'],
+  ['l01-item-location', 'l01-location'],
+])
+const repeatedShortcutGoals = new Map<SceneGoal, SceneGoal>([
+  ['shortcut-tab', 'enter-edit-mode'],
+  ['shortcut-select-vertex', 'mesh-vertex'],
+  ['shortcut-select-edge', 'mesh-edge'],
+  ['shortcut-select-face', 'mesh-face'],
+  ['shortcut-xray', 'xray-enable'],
+  ['shortcut-grab-X', 'move-vertex-X'],
+  ['shortcut-grab-Y', 'move-vertex-Y'],
+  ['shortcut-grab-Z', 'move-vertex-Z'],
+])
+
+export function wholeLessonQuestions(lesson: number): Question[] {
+  const seen = new Set<string>()
+  return (lessonSections[lesson] ?? []).flatMap(section => section.questions).filter(question => {
+    const key = question.kind === 'scene'
+      ? `scene:${repeatedShortcutGoals.get(question.action) ?? question.action}`
+      : repeatedChoiceIds.get(question.id) ?? question.id
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
 
 export function shuffle<T>(values: readonly T[]): T[] {
   const copy = [...values]
