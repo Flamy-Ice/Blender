@@ -7,14 +7,43 @@ export type Action = 'orbit' | 'pan' | 'zoom' | 'select' | 'context' | 'front' |
 export const meshSelectionModes = ['vertex', 'edge', 'face'] as const
 export type MeshSelectionMode = typeof meshSelectionModes[number]
 export type MoveAxis = 'X' | 'Y' | 'Z'
+export type TransformOrientation = 'Global' | 'Local'
+export type TransformProperty = 'location' | 'rotation' | 'scale'
+export type OriginCommand = 'origin-to-geometry' | 'geometry-to-origin' | 'origin-to-cursor'
+export const geometrySnapTargets = ['Vertex', 'Edge', 'Face'] as const
+export type GeometrySnapTarget = typeof geometrySnapTargets[number]
+export type SnapTarget = 'Increment' | 'Grid' | GeometrySnapTarget
+type SnapGoal = 'snap-increment' | 'snap-vertex' | 'snap-edge' | 'snap-face'
+type PrecisionTask = {
+  operation: 'move' | 'rotate' | 'scale'; axis: MoveAxis; exclude: boolean; value: number | null
+  constraintOrientation?: TransformOrientation; headerOrientation?: TransformOrientation
+}
+export const precisionTasks = {
+  'precision-move-x': { operation: 'move', axis: 'X', exclude: false, value: 2 },
+  'precision-move-xy': { operation: 'move', axis: 'Z', exclude: true, value: null },
+  'precision-rotate-z': { operation: 'rotate', axis: 'Z', exclude: false, value: -45 },
+  'precision-scale-x': { operation: 'scale', axis: 'X', exclude: false, value: 0.5 },
+  'precision-scale-xy': { operation: 'scale', axis: 'Z', exclude: true, value: 2 },
+  'move-local-x': { operation: 'move', axis: 'X', exclude: false, value: 2, constraintOrientation: 'Local', headerOrientation: 'Global' },
+  'scale-local-x': { operation: 'scale', axis: 'X', exclude: false, value: 1.5, constraintOrientation: 'Local', headerOrientation: 'Local' },
+  'rotate-at-origin': { operation: 'rotate', axis: 'Z', exclude: false, value: 90 },
+} as const satisfies Record<string, PrecisionTask>
+type PrecisionGoal = keyof typeof precisionTasks
+type LessonThreeGoal = PrecisionGoal | 'scale-to-width' | 'set-dimension-y' | 'set-metric-width'
+  | SnapGoal | 'duplicate-z' | `clear-${TransformProperty}` | OriginCommand
 export type SceneGoal = Action | 'enter-edit-mode' | 'enter-object-mode' | 'edit-mode' | `mesh-${MeshSelectionMode}`
   | 'xray-enable' | 'xray-visible' | 'xray-all'
   | `move-vertex-${MoveAxis}` | 'move-vertex-X-2'
   | 'shortcut-tab' | `shortcut-select-${MeshSelectionMode}` | 'shortcut-extend-selection'
-  | 'shortcut-box-select' | 'shortcut-xray' | 'shortcut-grab' | `shortcut-grab-${MoveAxis}`
+  | 'shortcut-box-select' | 'shortcut-xray' | 'shortcut-grab' | `shortcut-grab-${MoveAxis}` | LessonThreeGoal
+
+export function precisionTask(goal: SceneGoal): PrecisionTask | undefined {
+  return Object.hasOwn(precisionTasks, goal) ? precisionTasks[goal as PrecisionGoal] : undefined
+}
 
 export type Axes = readonly [string, string, string]
-type Option = string | Axes
+export type SnapTargetOption = { targets: readonly [GeometrySnapTarget, GeometrySnapTarget, GeometrySnapTarget] }
+type Option = string | Axes | SnapTargetOption
 type Base = { id: string; topic: string; prompt: string; explanation: string }
 
 export type Question = Base & (
@@ -35,6 +64,14 @@ const choice = (id: string, prompt: string, options: Option[], explanation?: str
 
 const lessonTwoChoice = (id: string, prompt: string, options: Option[], explanation: string): Question =>
   choice(id, prompt, options, explanation, 2)
+
+const lessonThreeChoice = (id: string, prompt: string, options: Option[], explanation: string): Question =>
+  choice(id, prompt, options, explanation, 3)
+
+function lessonThreeExercise(action: LessonThreeGoal,
+  prompt: string, explanation: string): Question {
+  return { id: `l03-${action}`, topic: courseModules[0].topics[2], kind: 'scene', action, prompt, explanation }
+}
 
 export const regions: Record<Region, string> = {
   viewport: '3D Viewport', outliner: 'Outliner', properties: 'Properties', timeline: 'Timeline', workspaces: 'Workspaces',
@@ -262,6 +299,153 @@ export const lessonSections: Partial<Record<number, LessonSection[]>> = {
         `Zaznacz wierzchołek, naciśnij G, następnie ${axis}, i zatwierdź przesunięcie.`)),
     ] },
   ],
+  3: [
+    { number: 1, title: 'Precyzyjne transformacje', questions: [
+      lessonThreeChoice('absolute-location', 'Chcesz ustawić Location X dokładnie na 2. Gdzie wpiszesz tę wartość?', [
+        'W polu X sekcji Location w panelu Item', 'Po naciśnięciu G, a potem X',
+        'W polu X sekcji Scale', 'W polu X sekcji Rotation',
+      ], 'W polu Location wpisujesz współrzędną docelową. Wartość wpisana po G i X określa przesunięcie względem bieżącej pozycji.'),
+      lessonThreeChoice('view-rotation', 'Wokół której osi obraca się obiekt po naciśnięciu R, zanim wybierzesz X, Y lub Z?', [
+        'Wokół osi widoku', 'Wokół globalnej osi X', 'Wokół globalnej osi Y', 'Wokół globalnej osi Z',
+      ], 'R rozpoczyna obrót wokół osi widoku. Naciśnięcie X, Y lub Z ogranicza obrót do wybranej osi.'),
+      lessonThreeChoice('plane-constraint', 'Co robi Shift + Z podczas przesuwania lub skalowania w orientacji Global?', [
+        'Ogranicza transformację do płaszczyzny XY', 'Ogranicza transformację do osi Z',
+        'Ogranicza transformację do płaszczyzny XZ', 'Przywraca transformację we wszystkich trzech osiach',
+      ], 'Shift + Z wyklucza oś Z. Transformacja działa wtedy wzdłuż X i Y.'),
+      lessonThreeExercise('precision-move-x', 'Przesuń kostkę o 2 jednostki w dodatnim kierunku osi X. Wpisz odległość cyframi.',
+        'Naciśnij G, X, 2 i Enter. Przesunięcie o 2 z pozycji startowej X = 3 daje X = 5.'),
+      lessonThreeExercise('precision-rotate-z', 'Obróć kostkę o −45° wokół osi Z. Wpisz kąt cyframi.',
+        'Naciśnij R, Z, wpisz −45 i zatwierdź Enterem. Znak minus odwraca kierunek obrotu.'),
+      lessonThreeExercise('precision-scale-x', 'Zmniejsz kostkę o połowę tylko wzdłuż osi X. Wpisz mnożnik cyframi.',
+        'Naciśnij S, X, wpisz 0,5 lub 0.5 i zatwierdź Enterem. Rozmiary wzdłuż Y i Z pozostają takie same.'),
+      lessonThreeExercise('precision-move-xy', 'Przesuń kostkę myszą w płaszczyźnie XY. Wyklucz oś Z za pomocą skrótu.',
+        'Naciśnij G, potem Shift + Z, przesuń mysz i zatwierdź. Po wykluczeniu osi Z wysokość kostki się nie zmienia.'),
+      lessonThreeExercise('precision-scale-xy', 'Zwiększ kostkę dwukrotnie wzdłuż X i Y. Wyklucz oś Z i wpisz mnożnik cyframi.',
+        'Naciśnij S, potem Shift + Z, wpisz 2 i zatwierdź Enterem. Skala na osi Z pozostaje taka sama.'),
+    ] },
+    { number: 2, title: 'Zależność Scale i Dimensions', questions: [
+      lessonThreeChoice('scale-versus-dimensions', 'Nowa kostka ma Scale X = 1. Jaki wymiar wzdłuż X pokazuje pole Dimensions?', [
+        '2 jednostki', '1 jednostkę', '0 jednostek', '3 jednostki',
+      ], 'Dimensions X pokazuje szerokość kostki. Scale X = 1 oznacza, że jej bazowa szerokość 2 jednostek jest pomnożona przez 1.'),
+      lessonThreeChoice('dimensions-after-scale', 'Skalujesz nową kostkę poleceniem S → Z → 0,1. Co pokażą pola Scale Z i Dimensions Z?', [
+        'Scale Z = 0,1 i Dimensions Z = 0,2', 'Scale Z = 0,1 i Dimensions Z = 0,1',
+        'Scale Z = 0,2 i Dimensions Z = 0,1', 'Scale Z = 1 i Dimensions Z = 0,2',
+      ], 'Skala na osi Z wynosi 0,1. Bazowa wysokość kostki 2 jednostki pomnożona przez 0,1 daje 0,2 jednostki.'),
+      lessonThreeExercise('scale-to-width', 'Kostka ma szerokość 6 jednostek. Przeskaluj ją wzdłuż osi X tak, by miała 9 jednostek szerokości.',
+        'Podziel wymiar docelowy przez aktualny: 9 ÷ 6 = 1,5. Naciśnij S, X, wpisz 1,5 i zatwierdź Enterem.'),
+      lessonThreeExercise('set-dimension-y', 'Wpisz 3,5 w polu Dimensions Y w panelu Item i zatwierdź Enterem.',
+        'Bezpośrednio w Dimensions Y wpisujesz wymiar docelowy. Dla nowej kostki zmiana z 2 do 3,5 daje Scale Y = 1,75.'),
+    ] },
+    { number: 3, title: 'Resetowanie transformacji', questions: [
+      lessonThreeChoice('clear-versus-undo', 'Zmieniasz kształt kostki w Edit Mode, a potem przesuwasz ją w Object Mode. Co zrobi Alt + G?', [
+        'Ustawi Location na (0, 0, 0) i zachowa zmieniony kształt', 'Przywróci pozycję kostki sprzed ostatniego przesunięcia',
+        'Przywróci pierwotny kształt kostki', 'Ustawi Location, Rotation i Scale na wartości domyślne',
+      ], 'Alt + G ustawia Location na (0, 0, 0). Reset dotyczy położenia obiektu, więc zmiany w siatce z Edit Mode pozostają widoczne.'),
+      lessonThreeExercise('clear-location', 'Przywróć kostkę do początku układu współrzędnych skrótem resetującym Location.',
+        'Alt + G ustawia Location na (0, 0, 0). Wyciągnięty wierzchołek kostki pozostaje na swoim miejscu względem siatki.'),
+      lessonThreeExercise('clear-rotation', 'Wyzeruj obrót zaznaczonej kostki skrótem klawiaturowym.',
+        'Alt + R ustawia Rotation na (0°, 0°, 0°). Położenie i skala obiektu się nie zmieniają.'),
+      lessonThreeExercise('clear-scale', 'Przywróć skalę zaznaczonej kostki do 1 na każdej osi. Użyj skrótu klawiaturowego.',
+        'Alt + S ustawia Scale na (1, 1, 1) w Object Mode. Położenie i obrót obiektu się nie zmieniają.'),
+    ] },
+    { number: 4, title: 'Global i Local — orientacja transformacji', questions: [
+      lessonThreeChoice('global-local-axes', 'Obracasz obiekt. Które osie zmieniają kierunek razem z nim?', [
+        'Osie Local', 'Osie Global', 'Osie Global i Local', 'Żadna z tych osi',
+      ], 'Osie Local obracają się z obiektem. Osie Global nadal wskazują kierunki układu współrzędnych sceny.'),
+      lessonThreeExercise('move-local-x', 'Przesuń bryłę o 2 jednostki w dodatnim kierunku jej lokalnej osi X. Zostaw Global w nagłówku.',
+        'W orientacji Global naciśnij G, X, jeszcze raz X, wpisz 2 i zatwierdź Enterem. Drugie X przełącza ograniczenie na lokalną oś bryły.'),
+      lessonThreeExercise('scale-local-x', 'Wybierz Local w nagłówku widoku 3D. Zwiększ długość bryły wzdłuż jej osi X półtora raza.',
+        'W menu orientacji wybierz Local. Naciśnij S, X, wpisz 1,5 lub 1.5 i zatwierdź Enterem. Skalowanie działa wzdłuż obróconej osi bryły.'),
+    ] },
+    { number: 5, title: 'Object Origin i Pivot Point', questions: [
+      lessonThreeChoice('origin-location', 'Pomarańczowa kropka zaznaczonego obiektu leży poza jego bryłą. Czyje współrzędne pokazuje Location?', [
+        'Punktu Origin, czyli tej kropki', 'Środka geometrii obiektu', 'Kursora 3D', 'Środka widoku 3D',
+      ], 'Location opisuje położenie Origin. W Object Mode, przy jednym zaznaczonym obiekcie i Median Point, obrót i skala odbywają się wokół tego punktu.'),
+      lessonThreeChoice('geometry-to-origin', 'Chcesz przesunąć całą bryłę tak, by jej środek znalazł się w obecnym punkcie Origin. Które polecenie wybierzesz?', [
+        'Geometry to Origin', 'Origin to Geometry', 'Origin to 3D Cursor', 'Clear Location',
+      ], 'Geometry to Origin przesuwa siatkę do punktu Origin. Origin to Geometry przesuwa sam punkt Origin do środka siatki.'),
+      lessonThreeExercise('origin-to-cursor', 'Przenieś punkt Origin zaznaczonej bryły do kursora 3D. Zachowaj położenie bryły.',
+        'W menu Object lub w menu pod prawym przyciskiem myszy wybierz Set Origin → Origin to 3D Cursor. Polecenie znajdziesz też przez F3. Pomarańczowa kropka przesunie się do kursora, a bryła pozostanie w miejscu.'),
+      lessonThreeExercise('rotate-at-origin', 'Otwórz drzwi, obracając je o 90° wokół osi Z. Ich punkt Origin jest przy zawiasie.',
+        'Naciśnij R, Z, wpisz 90 i zatwierdź Enterem. Przy jednym zaznaczonym obiekcie i Median Point zawias zostaje w miejscu, a geometria obraca się wokół niego.'),
+    ] },
+    { number: 6, title: 'Jednostki i rzeczywiste wymiary', questions: [
+      lessonThreeChoice('units-panel', 'Gdzie ustawisz system Metric i sposób wyświetlania długości w Blenderze?', [
+        'W Scene Properties → Units', 'W panelu Item → Transform', 'W Object Properties → Dimensions', 'W menu Viewport Shading',
+      ], 'Scene Properties → Units zawiera Unit System, Unit Scale i Length. Opcja Meters w polu Length ustawia wyświetlanie długości w metrach.'),
+      lessonThreeChoice('metric-unit-scale', 'Ilu metrom odpowiada jedna jednostka Blendera przy ustawieniach Metric i Unit Scale = 1,0?', [
+        '1 metrowi', '0,1 metra', '0,01 metra', '100 metrom',
+      ], 'Przy Metric i Unit Scale = 1,0 jedna jednostka Blendera odpowiada jednemu metrowi.'),
+      lessonThreeExercise('set-metric-width', 'Ustaw szerokość bryły na 40 cm w polu Dimensions X w panelu Item.',
+        'Otwórz Item klawiszem N, wpisz 0,4 lub 40cm w Dimensions X i zatwierdź Enterem. Obie wartości oznaczają 0,40 m.'),
+    ] },
+    { number: 7, title: 'Snap — przyciąganie', questions: [
+      lessonThreeChoice('snap-targets', 'Który zestaw poprawnie podpisuje wyróżnione elementy siatki?', [
+        { targets: ['Vertex', 'Edge', 'Face'] }, { targets: ['Edge', 'Face', 'Vertex'] },
+        { targets: ['Face', 'Vertex', 'Edge'] }, { targets: ['Vertex', 'Face', 'Edge'] },
+      ], 'Vertex przyciąga do wierzchołków, Edge do krawędzi, a Face do powierzchni ścian.'),
+      lessonThreeChoice('snap-vertex-purpose', 'Chcesz zetknąć obiekt dokładnie z narożnikiem innej bryły. Który cel przyciągania wybierzesz?', [
+        'Vertex', 'Edge', 'Face', 'Grid',
+      ], 'Vertex przyciąga do wierzchołka siatki najbliższego kursora, gdy znajdziesz się dostatecznie blisko.'),
+      lessonThreeChoice('snap-edge-purpose', 'Chcesz ustawić obiekt w dowolnym miejscu wzdłuż krawędzi. Który tryb na to pozwala?', [
+        'Edge', 'Vertex', 'Edge Center', 'Increment',
+      ], 'Edge przyciąga do punktu na krawędzi najbliższego wskaźnikowi. Edge Center celuje w jej środek.'),
+      lessonThreeChoice('snap-face-purpose', 'Chcesz postawić detal w wybranym miejscu na górnej ścianie podstawy. Który tryb pozwala wskazać punkt na tej powierzchni?', [
+        'Face', 'Vertex', 'Edge', 'Increment',
+      ], 'Face przyciąga do miejsca na powierzchni pod kursorem. Kursorem możesz wskazać punkt wewnątrz ściany.'),
+      lessonThreeChoice('snap-modifiers', 'Snap jest włączony. Co się stanie podczas przesuwania, gdy przytrzymasz Ctrl?', [
+        'Przyciąganie wyłączy się na czas trzymania Ctrl', 'Przyciąganie wyłączy się aż do ponownego użycia magnesu',
+        'Obiekt zacznie poruszać się wolniej', 'Snap zmieni typ na Vertex',
+      ], 'Ctrl chwilowo odwraca stan Snap. Gdy magnes jest włączony, Ctrl chwilowo wyłącza przyciąganie. Gdy jest wyłączony, Ctrl chwilowo je włącza.'),
+      lessonThreeChoice('snap-precision-shift', 'Co daje przytrzymanie Shift przy przesuwaniu myszą?', [
+        'Ten sam ruch myszy przesuwa obiekt o mniejszą odległość', 'Na stałe wyłącza przyciąganie',
+        'Zablokuje przesuwanie wzdłuż osi Z', 'Przyciąga obiekt do najbliższego wierzchołka',
+      ], 'Shift spowalnia reakcję na ruch myszy, dzięki czemu łatwiej precyzyjnie ustawić obiekt.'),
+      lessonThreeChoice('snap-toggle-shortcut', 'Który skrót przełącza magnes Snap w nagłówku Viewportu?', [
+        'Shift + Tab', 'Tab', 'Alt + Z', 'Ctrl + Tab',
+      ], 'Shift + Tab włącza lub wyłącza Snap. Ikona magnesu pokazuje jego aktualny stan.'),
+      lessonThreeChoice('snap-relative-increment', 'Kostka zaczyna na X = 0,35. Przesuwasz ją w dodatnim kierunku X o jeden krok Increment równy 1. Gdzie się zatrzyma?', [
+        'Na X = 1,35', 'Na X = 1', 'Na X = 0,65', 'Na X = 2',
+      ], 'Increment odmierza kroki od pozycji startowej. Absolute Increment Snap wyrównuje ruch do siatki widoku.'),
+      lessonThreeChoice('snap-absolute-increment', 'Kostka startuje między liniami siatki. Jak ustawić Increment, żeby jej punkt odniesienia trafiał na linie siatki?', [
+        'Włączyć Absolute Increment Snap', 'Przytrzymać Shift przez cały ruch',
+        'Wybrać Vertex i najechać na linię siatki', 'Przełączyć orientację na Local',
+      ], 'Absolute Increment Snap wyrównuje wynik do siatki. Zwykły Increment odmierza kroki od pozycji początkowej. Osobny tryb Grid celuje w punkt siatki przy wskaźniku.'),
+      lessonThreeExercise('snap-increment', 'Włącz Snap i przesuń kostkę myszą o jeden krok Increment w dodatnim kierunku osi X.',
+        'Włącz magnes lub naciśnij Shift + Tab. Użyj G, X, przesuń kostkę o jeden krok i zatwierdź. W tym widoku krok wynosi 1 jednostkę.'),
+      lessonThreeExercise('snap-vertex', 'Przyciągnij małą kostkę do wierzchołka większej bryły, używając Vertex.',
+        'Wybierz Vertex w menu obok magnesu i włącz Snap. Naciśnij G, najedź na widoczny narożnik większej bryły i zatwierdź.'),
+      lessonThreeExercise('snap-edge', 'Przyciągnij małą kostkę do dowolnego miejsca na krawędzi większej bryły, używając Edge.',
+        'Wybierz Edge w menu obok magnesu i włącz Snap. Naciśnij G, najedź na widoczną krawędź i zatwierdź.'),
+      lessonThreeExercise('snap-face', 'Przyciągnij małą kostkę do powierzchni większej bryły, używając Face.',
+        'Wybierz Face w menu obok magnesu i włącz Snap. Naciśnij G, wskaż punkt na widocznej ścianie większej bryły i zatwierdź.'),
+    ] },
+    { number: 8, title: 'Duplikowanie i rozmieszczanie obiektów', questions: [
+      lessonThreeChoice('duplicate-spacing', 'Dwie płyty mają po 4 cm grubości. Ich środki są oddalone o 60 cm. Ile wolnego miejsca jest między płytami?', [
+        '56 cm', '60 cm', '52 cm', '64 cm',
+      ], 'Każda płyta zajmuje po 2 cm od środka w stronę szczeliny. Odstęp wynosi 60 − 2 − 2 = 56 cm.'),
+      lessonThreeChoice('save-as', 'Który skrót zapisuje projekt jako nowy plik pod inną nazwą lub w innym miejscu?', [
+        'Ctrl + Shift + S', 'Ctrl + S', 'Shift + D', 'Ctrl + Z',
+      ], 'Ctrl + Shift + S otwiera okno Save As, w którym możesz wybrać nazwę i miejsce zapisu.'),
+      lessonThreeChoice('duplicate-start', 'Co możesz zrobić od razu po naciśnięciu Shift + D?', [
+        'Wybrać oś i przesunąć zaznaczoną kopię', 'Zatwierdzić zapis projektu w nowym pliku',
+        'Zmienić nazwę oryginału w otwartym polu tekstowym', 'Wybrać typ nowego obiektu z menu Add',
+      ], 'Shift + D tworzy kopię w położeniu oryginału, zaznacza ją i od razu uruchamia przesuwanie. Możesz natychmiast wybrać oś, np. Z.'),
+      lessonThreeChoice('duplicate-mesh', 'Po Shift + D przesuwasz wierzchołek kopii w Edit Mode. Co stanie się z siatką oryginału przy domyślnych ustawieniach?', [
+        'Zachowa swój kształt', 'Przesunie się w oryginale ten sam wierzchołek',
+        'Cała siatka oryginału przesunie się razem z kopią', 'Geometria oryginału zostanie zastąpiona geometrią kopii',
+      ], 'Domyślnie Shift + D kopiuje dane siatki. Duplikat powiązany przez Alt + D korzysta ze wspólnej siatki.'),
+      lessonThreeChoice('duplicate-cancel-move', 'Naciskasz Shift + D, a zaraz potem Esc. Gdzie znajduje się kopia?', [
+        'W tym samym miejscu co oryginał', 'Kopia zostaje usunięta',
+        'W miejscu kursora 3D', 'Jedną jednostkę nad oryginałem',
+      ], 'Esc anuluje przesunięcie kopii. Duplikat pozostaje zaznaczony i nakłada się na oryginał.'),
+      lessonThreeChoice('duplicate-target-offset', 'Płyta ma Location Z = 0,25 m. Kopia ma trafić na Z = 0,85 m. Jaki ruch wzdłuż Z wpiszesz po Shift + D?', [
+        '+0,60 m', '+0,85 m', '−0,60 m', '+0,25 m',
+      ], 'Wpisujesz różnicę między położeniem docelowym i początkowym: 0,85 m − 0,25 m = 0,60 m.'),
+      lessonThreeExercise('duplicate-z', 'Zduplikuj płytę i umieść kopię 0,6 m wyżej wzdłuż osi Z. Wpisz odległość cyframi.',
+        'Naciśnij Shift + D, Z, wpisz 0,6 i zatwierdź Enterem. Duplikowanie od razu rozpoczyna przesuwanie kopii.'),
+    ] },
+  ],
 }
 
 function shortcutExercise(action: 'tab' | `select-${MeshSelectionMode}` | 'extend-selection' | 'box-select'
@@ -318,12 +502,12 @@ function randomizeChoices(question: Question): Question {
 }
 
 export function randomizeSession(items: readonly Question[]): Question[] {
-  const isOrderedExercise = (question: Question) => question.kind === 'scene' &&
-    (question.action === 'enter-edit-mode' || question.action === 'enter-object-mode')
-  const randomized = items.filter(question => !isOrderedExercise(question))
+  const theory = items.filter(question => question.kind === 'choice')
+  const visual = items.filter(question => question.kind === 'region' || question.kind === 'match')
+  const simulation = items.filter(question => question.kind === 'scene')
   return [
-    ...(['choice', 'match', 'region', 'scene'] as const).flatMap(kind =>
-      shuffle(randomized.filter(question => question.kind === kind)).map(randomizeChoices)),
-    ...items.filter(isOrderedExercise),
+    ...shuffle(theory).map(randomizeChoices),
+    ...shuffle(visual),
+    ...shuffle(simulation),
   ]
 }

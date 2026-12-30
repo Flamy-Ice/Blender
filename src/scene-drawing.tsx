@@ -1,28 +1,61 @@
 import { useLayoutEffect, useRef, type PointerEventHandler } from 'react'
-import { Box3, OrthographicCamera, PerspectiveCamera, Ray, Sphere, Vector3 } from 'three'
+import { Box3, Euler, Matrix4, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Ray, Sphere, Triangle, Vector3, type Matrix4Tuple } from 'three'
 import { meshes, type Shape } from './scene-meshes'
-import type { MeshSelectionMode, MoveAxis } from './questions'
-import { rasterizeFace, type ScreenPoint } from './scene-depth'
+import type { MeshSelectionMode, MoveAxis, OriginCommand, SnapTarget, TransformProperty } from './questions'
+import { rasterizeFace, screenTriangles, triangleDepth, type ScreenPoint, type ScreenTriangle } from './scene-depth'
 
 export { shapes, type Shape } from './scene-meshes'
 export type VertexOffset = [number, number, number]
+export type SnapHit = {
+  point: VertexOffset; bodyId?: number
+  surface?: { normal: VertexOffset; vertices: VertexOffset[] }
+  contactNormals?: VertexOffset[]
+}
 export type Body = {
   id: number; shape: Shape; name: string; x: number; y: number; height?: number; scale: number; selected: boolean
   vertexOffsets?: Record<string, VertexOffset>
   mesh?: VertexOffset[][]
+  meshOffset?: VertexOffset
+  objectTransform?: Matrix4Tuple
+  sourceId?: number
 }
 export const bodyHeight = (body: Body) => body.height ?? (body.shape === 'Plane' ? 0 : 1)
 export type View = { azimuth: number; elevation: number; distance: number; x: number; y: number; z: number; ortho: boolean }
 
-export function bodyDimensions(body: Body) {
-  const { x, y, z } = meshes[body.shape].size
-  return [x, z, y].map(value => (value * body.scale).toFixed(2))
+export function bodyTransformValues(body: Body) {
+  const scale = new Vector3(body.scale, body.scale, body.scale)
+  if (!body.objectTransform) return { scale: scale.toArray(), rotation: [0, 0, 0] }
+  const rotation = new Quaternion()
+  new Matrix4().fromArray(body.objectTransform).decompose(new Vector3(), rotation, scale)
+  const blenderRotation = new Quaternion(rotation.x, -rotation.z, rotation.y, rotation.w)
+  const { x, y, z } = new Euler().setFromQuaternion(blenderRotation, 'ZYX')
+  return {
+    scale: [scale.x, scale.z, scale.y].map(value => value * body.scale),
+    rotation: [x, y, z].map(value => value * 180 / Math.PI),
+  }
+}
+
+export function bodyDimensions(body: Body, scale = bodyTransformValues(body).scale) {
+  let size = meshes[body.shape].size
+  if (body.mesh || body.vertexOffsets) {
+    const inverse = bodyObjectMatrix(body).invert()
+    const bounds = new Box3()
+    for (const point of meshFaces(body).flat()) {
+      const offset = body.vertexOffsets?.[vertexId(point)]
+      bounds.expandByPoint(offset ? point.clone().addScaledVector(new Vector3(...offset).applyMatrix4(inverse), 1 / body.scale) : point)
+    }
+    size = bounds.getSize(new Vector3())
+  }
+  return [size.x, size.z, size.y].map((value, index) => value * scale[index])
 }
 
 export const defaultView: View = { azimuth: 0.64, elevation: 0.42, distance: 10, x: 0, y: 0.7, z: 0, ortho: false }
-type Hit = { id: number; path: Path2D }
+export function viewportGridSpacing(view: View) {
+  return 10 ** Math.max(0, Math.ceil(Math.log10(Math.max(24, view.distance * 2) / 80)))
+}
+type Hit = { id: number; triangle: ScreenTriangle }
 type VertexState = { xRay: boolean; selected: readonly string[]; bodyId?: number }
-type AxisGuide = { axis: MoveAxis; origin: VertexOffset }
+type AxisGuide = { axis: MoveAxis; origin: VertexOffset; exclude?: boolean; localBody?: Body }
 const guideColors: Record<MoveAxis, string> = { X: '#ff899d', Y: '#b7e579', Z: '#8cc4ff' }
 const originCursor: [number, number] = [0, 0]
 const perspectiveAngle = 43
@@ -65,8 +98,16 @@ export function meshVertexIds(body: Body) {
 }
 
 export function addMeshPrimitive(body: Body, shape: Shape, [x, z]: [number, number]): Body {
-  const origin = new Vector3(x - body.x, -bodyHeight(body), z - body.y).divideScalar(body.scale)
-  const mesh = meshes[shape].faces.map(face => face.map(vertex => vertex.clone().add(origin).toArray()))
+  const origin = new Vector3(x - body.x, -bodyHeight(body), z - body.y)
+  const inverse = body.objectTransform ? new Matrix4().fromArray(body.objectTransform).invert() : null
+  if (inverse) origin.applyMatrix4(inverse)
+  origin.divideScalar(body.scale)
+  if (body.meshOffset) origin.sub(new Vector3(...body.meshOffset))
+  const mesh = meshes[shape].faces.map(face => face.map(vertex => {
+    const point = vertex.clone()
+    if (inverse) point.applyMatrix4(inverse)
+    return point.add(origin).toArray()
+  }))
   return { ...body, mesh: [...meshFaces(body).map(face => face.map(vertex => vertex.toArray())), ...mesh] }
 }
 
@@ -96,7 +137,11 @@ export function scaleMeshVertices(body: Body, selected: readonly string[], facto
 }
 
 function worldVertex(body: Body, point: Vector3, origin: Vector3) {
-  const world = point.clone().multiplyScalar(body.scale).add(origin)
+  const world = point.clone()
+  if (body.meshOffset) world.add(new Vector3(...body.meshOffset))
+  world.multiplyScalar(body.scale)
+  if (body.objectTransform) world.applyMatrix4(new Matrix4().fromArray(body.objectTransform))
+  world.add(origin)
   const offset = body.vertexOffsets?.[vertexId(point)]
   if (offset) world.add(new Vector3(...offset))
   return world
@@ -106,6 +151,29 @@ export function meshPointPosition(body: Body, vertex: string): VertexOffset {
   const origin = new Vector3(body.x, bodyHeight(body), body.y)
   const point = vertex && meshFaces(body).flat().find(point => vertexId(point) === vertex)
   return (point ? worldVertex(body, point, origin) : origin).toArray()
+}
+
+function offsetBodyGeometry(body: Body, offset: Vector3): Body {
+  const local = offset.clone().applyMatrix4(bodyObjectMatrix(body).invert()).divideScalar(body.scale)
+  if (body.meshOffset) local.add(new Vector3(...body.meshOffset))
+  return { ...body, meshOffset: local.toArray() }
+}
+
+export function moveBodyOrigin(body: Body, target: VertexOffset): Body {
+  const offset = new Vector3(...target).sub(new Vector3(body.x, bodyHeight(body), body.y))
+  return offsetBodyGeometry({ ...body, x: target[0], height: target[1], y: target[2] }, offset.negate())
+}
+
+export function changeBodyOrigin(body: Body, command: OriginCommand, cursor: [number, number]): Body {
+  if (command === 'origin-to-cursor') return moveBodyOrigin(body, [cursor[0], 0, cursor[1]])
+  const origin = new Vector3(body.x, bodyHeight(body), body.y)
+  const points = new Map<string, Vector3>()
+  for (const point of meshFaces(body).flat()) points.set(vertexId(point), point)
+  if (!points.size) return body
+  const center = new Vector3()
+  for (const point of points.values()) center.add(worldVertex(body, point, origin))
+  center.divideScalar(points.size)
+  return command === 'origin-to-geometry' ? moveBodyOrigin(body, center.toArray()) : offsetBodyGeometry(body, origin.sub(center))
 }
 
 export function frameBodies(view: View, bodies: readonly Body[], aspect: number): View {
@@ -137,12 +205,71 @@ export function offsetAlongAxis(axis: MoveAxis, distance: number): VertexOffset 
   return [0, distance, 0]
 }
 
-export function moveMeshPoint(body: Body, vertex: string, axis: MoveAxis, distance: number): Body {
-  return offsetMeshPoint(body, vertex, offsetAlongAxis(axis, distance))
+function bodyObjectMatrix(body: Body) {
+  const matrix = new Matrix4()
+  return body.objectTransform ? matrix.fromArray(body.objectTransform) : matrix
+}
+
+export function axisDirection(axis: MoveAxis, localBody?: Body): VertexOffset {
+  const direction = offsetAlongAxis(axis, 1)
+  if (!localBody?.objectTransform) return direction
+  const rotation = new Quaternion()
+  bodyObjectMatrix(localBody).decompose(new Vector3(), rotation, new Vector3())
+  return new Vector3(...direction).applyQuaternion(rotation.normalize()).toArray()
+}
+
+function transformVertexOffsets(body: Body, transform: Matrix4) {
+  return body.vertexOffsets && Object.fromEntries(Object.entries(body.vertexOffsets)
+    .map(([key, offset]) => [key, new Vector3(...offset).applyMatrix4(transform).toArray()]))
+}
+
+function transformBody(body: Body, transform: Matrix4): Body {
+  return { ...body, objectTransform: bodyObjectMatrix(body).premultiply(transform).elements, vertexOffsets: transformVertexOffsets(body, transform) }
+}
+
+export function rotateBody(body: Body, view: View, axis: MoveAxis | null, degrees: number, local = false): Body {
+  const direction = axis ? new Vector3(...axisDirection(axis, local ? body : undefined))
+    : sceneCamera(view, 1).getWorldDirection(new Vector3()).negate()
+  return transformBody(body, new Matrix4().makeRotationAxis(direction, (degrees % 360) * Math.PI / 180))
+}
+
+export function scaleBody(body: Body, axis: MoveAxis | null, exclude: boolean, multiplier: number, local = false): Body {
+  const factor = (candidate: MoveAxis) => !axis || (candidate === axis) !== exclude ? multiplier : 1
+  const adjustment = new Matrix4().makeScale(factor('X'), factor('Z'), factor('Y'))
+  if (axis && local) {
+    const matrix = bodyObjectMatrix(body)
+    adjustment.premultiply(matrix).multiply(matrix.invert())
+  }
+  return transformBody(body, adjustment)
+}
+
+export function scaleBodyDimension(body: Body, axis: MoveAxis, multiplier: number): Body {
+  return scaleBody(body, axis, false, multiplier, true)
+}
+
+export function clearBodyTransform(body: Body, property: TransformProperty): Body {
+  if (property === 'location') return { ...body, x: 0, y: 0, height: 0 }
+  const matrix = bodyObjectMatrix(body)
+  const rotation = new Quaternion()
+  const scale = new Vector3()
+  matrix.decompose(new Vector3(), rotation, scale)
+  const next = property === 'rotation' ? new Matrix4().makeScale(scale.x, scale.y, scale.z)
+    : new Matrix4().makeRotationFromQuaternion(rotation.normalize())
+  const previous = matrix.scale(new Vector3(body.scale, body.scale, body.scale))
+  const remainingScale = property === 'scale' ? 1 : body.scale
+  const correction = next.clone().scale(new Vector3(remainingScale, remainingScale, remainingScale)).multiply(previous.invert())
+  return {
+    ...body, scale: remainingScale, objectTransform: next.elements, vertexOffsets: transformVertexOffsets(body, correction),
+  }
+}
+
+export function moveMeshPoint(body: Body, vertex: string, axis: MoveAxis, distance: number, local = false): Body {
+  const [x, y, z] = axisDirection(axis, local ? body : undefined)
+  return offsetMeshPoint(body, vertex, [x * distance, y * distance, z * distance])
 }
 
 export function meshPointViewOffset(body: Body, vertex: string, view: View, width: number, height: number,
-  dx: number, dy: number): VertexOffset {
+  dx: number, dy: number, excludedAxis?: MoveAxis, local = false): VertexOffset {
   const base = vertex ? meshFaces(body).flat().find(point => vertexId(point) === vertex) : new Vector3()
   if (!base || width <= 0 || height <= 0 || (dx === 0 && dy === 0)) return [0, 0, 0]
   const camera = sceneCamera(view, width / height)
@@ -151,17 +278,51 @@ export function meshPointViewOffset(body: Body, vertex: string, view: View, widt
   const point = world.clone().project(camera)
   point.x += 2 * dx / width
   point.y -= 2 * dy / height
-  return point.unproject(camera).sub(world).toArray()
+  const offset = point.unproject(camera).sub(world)
+  if (excludedAxis) constrainOffsetToPlane(offset, world, camera, axisDirection(excludedAxis, local ? body : undefined))
+  return offset.toArray()
+}
+
+function constrainOffsetToPlane(offset: Vector3, world: Vector3, camera: OrthographicCamera | PerspectiveCamera, direction: VertexOffset) {
+  const normal = new Vector3(...direction)
+  const forward = camera.getWorldDirection(new Vector3())
+  const cameraToPoint = world.clone().sub(camera.position)
+  const depth = cameraToPoint.dot(forward)
+  if (depth <= camera.near) {
+    offset.set(0, 0, 0)
+    return
+  }
+
+  const perspective = camera instanceof PerspectiveCamera
+  const ray = perspective ? cameraToPoint.divideScalar(depth) : forward.clone()
+  const startAlignment = ray.dot(normal)
+  if (perspective) ray.addScaledVector(offset, 1 / depth)
+  const targetAlignment = ray.dot(normal)
+
+  // Follow the target ray to the plane through the grabbed point. Near the horizon,
+  // limit the correction so a nearly parallel ray cannot send the object to infinity.
+  const minimumAlignment = 0.18
+  const side = startAlignment < 0 ? -1 : 1
+  const correctionWeight = Math.min(1, Math.abs(startAlignment) / minimumAlignment)
+  const alignment = side * Math.max(minimumAlignment, side * targetAlignment)
+  const normalOffset = offset.dot(normal)
+  const planarRay = ray.addScaledVector(normal, -targetAlignment)
+  offset.addScaledVector(normal, -normalOffset)
+  offset.addScaledVector(planarRay, -normalOffset * correctionWeight / alignment)
+
+  const depthChange = offset.dot(forward)
+  const closestDepth = Math.max(camera.near, depth * 0.12)
+  if (depth + depthChange < closestDepth) offset.multiplyScalar((depth - closestDepth) / -depthChange)
 }
 
 export function meshPointAxisDistance(body: Body, vertex: string, axis: MoveAxis, view: View,
-  width: number, height: number, dx: number, dy: number) {
+  width: number, height: number, dx: number, dy: number, local = false) {
   const base = vertex ? meshFaces(body).flat().find(point => vertexId(point) === vertex) : new Vector3()
   if (!base || width <= 0 || height <= 0) return 0
   const camera = sceneCamera(view, width / height)
   const origin = new Vector3(body.x, bodyHeight(body), body.y)
   const world = vertex ? worldVertex(body, base, origin) : origin
-  const shiftedBody = moveMeshPoint(body, vertex, axis, 1)
+  const shiftedBody = moveMeshPoint(body, vertex, axis, 1, local)
   const shifted = vertex ? worldVertex(shiftedBody, base, origin) : new Vector3(shiftedBody.x, bodyHeight(shiftedBody), shiftedBody.y)
   const start = world.clone().project(camera), end = shifted.clone().project(camera)
   const x = (end.x - start.x) * width / 2, y = (start.y - end.y) * height / 2
@@ -273,6 +434,120 @@ export function pickMeshElement(body: Body, view: View, width: number, height: n
   return hit?.map(point => point.id) ?? []
 }
 
+export function snapPointAtPointer(bodies: readonly Body[], target: Exclude<SnapTarget, 'Increment'>, view: View,
+  width: number, height: number, x: number, y: number): SnapHit | undefined {
+  if (width <= 0 || height <= 0) return
+  const camera = sceneCamera(view, width / height)
+  const start = new Vector3(2 * x / width - 1, 1 - 2 * y / height, -1)
+  const end = start.clone().setZ(1).unproject(camera)
+  start.unproject(camera)
+  const ray = new Ray(start, end.sub(start).normalize())
+  if (target === 'Grid') {
+    const point = ray.intersectPlane(new Plane(new Vector3(0, 1, 0), 0), new Vector3())
+    if (!point || point.distanceTo(ray.origin) > camera.far) return
+    const step = viewportGridSpacing(view)
+    return { point: [Math.round(point.x / step) * step, 0, Math.round(point.z / step) * step] }
+  }
+
+  const surfaces = bodies.flatMap(body => {
+    const origin = new Vector3(body.x, bodyHeight(body), body.y)
+    return meshFaces(body).map(face => ({
+      bodyId: body.id, vertices: face.map(point => worldVertex(body, point, origin)),
+    }))
+  })
+  const intersection = new Vector3()
+  if (target === 'Face') {
+    let nearest: SnapHit | undefined, depth = camera.far
+    for (const { bodyId, vertices } of surfaces) {
+      for (const [a, b, c] of faceTriangles(vertices.length)) {
+        if (!ray.intersectTriangle(vertices[a], vertices[b], vertices[c], false, intersection)) continue
+        const distance = intersection.distanceTo(ray.origin)
+        if (distance < depth) {
+          depth = distance
+          const normal = faceNormal([vertices[a], vertices[b], vertices[c]])
+          if (normal.dot(ray.direction) > 0) normal.negate()
+          nearest = {
+            point: intersection.toArray(), bodyId,
+            surface: { normal: normal.toArray(), vertices: vertices.map(point => point.toArray()) },
+          }
+        }
+      }
+    }
+    return nearest
+  }
+
+  const candidates = new Map<string, { point: Vector3; bodyId: number; normals: Vector3[] }>()
+  for (const { bodyId, vertices } of surfaces) {
+    const normal = faceNormal(vertices)
+    for (const [index, a] of vertices.entries()) {
+      const b = vertices[(index + 1) % vertices.length]
+      const key = target === 'Vertex' ? vertexId(a) : [vertexId(a), vertexId(b)].sort().join('|')
+      const id = `${bodyId}:${key}`
+      const existing = candidates.get(id)
+      if (existing) {
+        if (!existing.normals.some(direction => normal.distanceToSquared(direction) < 1e-14)) existing.normals.push(normal)
+      } else {
+        const point = a.clone()
+        if (target === 'Edge') ray.distanceSqToSegment(a, b, undefined, point)
+        candidates.set(id, { point, bodyId, normals: [normal] })
+      }
+    }
+  }
+  const occlusionRay = new Ray()
+  const towardCamera = camera.getWorldDirection(new Vector3()).negate()
+  let nearest: SnapHit | undefined, distance = Infinity, depth = Infinity
+  for (const { point, bodyId, normals } of candidates.values()) {
+    const projected = point.clone().project(camera)
+    if (projected.z < -1 || projected.z > 1) continue
+    const fromPointer = Math.hypot((projected.x + 1) * width / 2 - x, (1 - projected.y) * height / 2 - y)
+    if (fromPointer > 12 || fromPointer > distance + 1e-8 ||
+      (Math.abs(fromPointer - distance) <= 1e-8 && projected.z >= depth)) continue
+    const near = projected.clone().setZ(-1).unproject(camera)
+    const direction = point.clone().sub(near)
+    const limit = direction.length() - 1e-7
+    occlusionRay.set(near, direction.normalize())
+    if (surfaces.some(({ vertices }) => faceTriangles(vertices.length).some(([a, b, c]) =>
+      occlusionRay.intersectTriangle(vertices[a], vertices[b], vertices[c], false, intersection) &&
+      intersection.distanceTo(near) < limit))) continue
+    const facing = view.ortho ? towardCamera : direction.negate()
+    const contactNormals = normals.map(normal => ({ normal, facing: normal.dot(facing) }))
+      .filter(face => face.facing >= -1e-8).sort((a, b) => b.facing - a.facing)
+      .map(({ normal }) => normal.toArray())
+    distance = fromPointer
+    depth = projected.z
+    nearest = { point: point.toArray(), bodyId, contactNormals }
+  }
+  return nearest
+}
+
+export function closestMeshPoint(body: Body, target: VertexOffset, normal?: VertexOffset): VertexOffset {
+  const origin = new Vector3(body.x, bodyHeight(body), body.y)
+  const destination = new Vector3(...target)
+  const direction = normal ? new Vector3(...normal) : null
+  let nearest = origin, distance = Infinity, extent = Infinity
+  for (const point of meshFaces(body).flat()) {
+    const world = worldVertex(body, point, origin)
+    // The supporting point keeps the moved mesh outside the target's contact plane.
+    const projection = direction ? world.dot(direction) : 0
+    const fromTarget = world.distanceToSquared(destination)
+    if (projection < extent - 1e-8 || (Math.abs(projection - extent) <= 1e-8 && fromTarget < distance)) {
+      distance = fromTarget
+      extent = projection
+      nearest = world
+    }
+  }
+  return nearest.toArray()
+}
+
+export function snapPointContactsHit(point: VertexOffset, hit: SnapHit) {
+  const contact = new Vector3(...point)
+  if (!hit.surface) return contact.distanceToSquared(new Vector3(...hit.point)) < 1e-14
+  const vertices = hit.surface.vertices.map(vertex => new Vector3(...vertex))
+  const closest = new Vector3()
+  return faceTriangles(vertices.length).some(([a, b, c]) =>
+    new Triangle(vertices[a], vertices[b], vertices[c]).closestPointToPoint(contact, closest).distanceToSquared(contact) < 1e-14)
+}
+
 function intersectDepth(a: Vector3, b: Vector3, z: number) {
   return a.clone().lerp(b, (z - a.z) / (b.z - a.z))
 }
@@ -288,8 +563,9 @@ function clipPolygon(points: Vector3[], plane: number, inside: (z: number) => bo
 }
 
 function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boolean, cursor: [number, number],
-  editMode: boolean, selectionMode: MeshSelectionMode, vertexState?: VertexState, axisGuide?: AxisGuide) {
-  const context = canvas.getContext('2d')
+  editMode: boolean, selectionMode: MeshSelectionMode, depthBuffer: { current: Float64Array | undefined },
+  vertexState?: VertexState, axisGuide?: AxisGuide, snapPoint?: VertexOffset) {
+  const context = canvas.getContext('2d', { willReadFrequently: grid })
   if (!context) return []
   const { width, height } = canvas
   const camera = sceneCamera(view, width / height)
@@ -301,14 +577,19 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
     return { x: (projected.x + 1) * width / 2, y: (1 - projected.y) * height / 2, z: projected.z }
   }
   // Clip before projection so the visible part survives when an endpoint crosses behind the camera.
-  const segment = (path: Path2D, a: Vector3, b: Vector3) => {
+  const clipSegment = (a: Vector3, b: Vector3) => {
     if ((a.z > near && b.z > near) || (a.z < far && b.z < far)) return
     const clip = (point: Vector3, other: Vector3) => {
       if (point.z > near) return intersectDepth(point, other, near)
       if (point.z < far) return intersectDepth(point, other, far)
       return point
     }
-    const start = project(clip(a, b)), end = project(clip(b, a))
+    return [project(clip(a, b)), project(clip(b, a))] as const
+  }
+  const segment = (path: Path2D, a: Vector3, b: Vector3) => {
+    const clipped = clipSegment(a, b)
+    if (!clipped) return
+    const [start, end] = clipped
     path.moveTo(start.x, start.y)
     path.lineTo(end.x, end.y)
   }
@@ -316,7 +597,7 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
   context.lineWidth = Math.max(1, width / canvas.clientWidth)
   if (grid) {
     const span = Math.max(24, view.distance * 2)
-    const spacing = 10 ** Math.max(0, Math.ceil(Math.log10(span / 80)))
+    const spacing = viewportGridSpacing(view)
     const extent = Math.ceil(span / spacing)
     const x = Math.round(view.x / spacing), z = Math.round(view.z / spacing)
     const minor = new Path2D(), major = new Path2D(), red = new Path2D(), green = new Path2D()
@@ -388,7 +669,8 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
           return [{ point: local[i], next: local[next], key }]
         })
         const lightAmount = deformed ? Math.abs(shadeNormal.dot(light)) : Math.max(0, normal.dot(light))
-        return [{ body, path, edges, points, front, selectedFace, depth: clipped.reduce((sum, point) => sum + point.z, 0) / clipped.length, light: lightAmount }]
+        const triangles = screenTriangles(points)
+        return [{ body, path, edges, triangles, front, selectedFace, depth: clipped.reduce((sum, point) => sum + point.z, 0) / clipped.length, light: lightAmount }]
       })
     })
   }).sort((a, b) => a.depth - b.depth)
@@ -402,19 +684,25 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
       }
     }
   }
-  let surfaceDepth: Float32Array | undefined
-  if (grid && !vertexState?.xRay && bodies.some(body => body.vertexOffsets) && typeof context.getImageData === 'function') {
-    surfaceDepth = new Float32Array(width * height).fill(Infinity)
+  const depthTest = grid && !vertexState?.xRay && (bodies.length > 1 || bodies.some(body => body.vertexOffsets || body.mesh))
+  const hits = faces.flatMap(face => face.triangles.map(triangle => ({ id: face.body.id, triangle })))
+  if (depthTest) {
+    if (depthBuffer.current?.length !== width * height) depthBuffer.current = new Float64Array(width * height)
+    const depth = depthBuffer.current.fill(Infinity)
     const image = context.getImageData(0, 0, width, height)
     for (const face of faces) {
       const gray = Math.round((0.44 + 0.29 * face.light) * 255)
-      rasterizeFace(face.points, surfaceDepth, image, face.selectedFace ? [208, 133, 73] : [gray, gray, gray])
+      rasterizeFace(face.triangles, depth, image, face.selectedFace ? [208, 133, 73] : [gray, gray, gray])
     }
     context.putImageData(image, 0, 0)
   }
-  function drawVisibleEdge(path: Path2D, a: Vector3, b: Vector3, depth: Float32Array) {
-    if (a.z > near || a.z < far || b.z > near || b.z < far) return
-    const start = project(a), end = project(b)
+  function drawVisibleEdge(path: Path2D, a: Vector3, b: Vector3) {
+    const clipped = clipSegment(a, b)
+    if (!clipped) return
+    const [start, end] = clipped
+    const triangles = hits.map(hit => hit.triangle).filter(triangle =>
+      triangle.left <= Math.max(start.x, end.x) && triangle.right >= Math.min(start.x, end.x) &&
+      triangle.top <= Math.max(start.y, end.y) && triangle.bottom >= Math.min(start.y, end.y))
     const count = Math.min(width + height, Math.max(1, Math.ceil(Math.hypot(end.x - start.x, end.y - start.y))))
     let drawing = false
     let lastX = 0, lastY = 0
@@ -422,7 +710,7 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
       const t = i / count
       const x = start.x + t * (end.x - start.x), y = start.y + t * (end.y - start.y)
       const z = start.z + t * (end.z - start.z)
-      if (x >= 0 && x < width && y >= 0 && y < height && z <= depth[Math.floor(y) * width + Math.floor(x)] + 0.00015) {
+      if (!triangles.some(triangle => triangleDepth(triangle, x, y) < z - 1e-8)) {
         if (!drawing) path.moveTo(x, y)
         lastX = x
         lastY = y
@@ -441,10 +729,10 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
       : `hsl(0 0% ${44 + 29 * face.light}%)`
     if (vertexState?.xRay) context.globalAlpha = 0.22
     context.fillStyle = fill
-    if (!surfaceDepth) context.fill(face.path)
+    if (!depthTest) context.fill(face.path)
     if (vertexState?.xRay) context.globalAlpha = 1
     if (grid) {
-      if (!vertexState?.xRay && !surfaceDepth) {
+      if (!vertexState?.xRay && !depthTest) {
         context.strokeStyle = fill
         context.stroke(face.path)
       }
@@ -453,7 +741,7 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
     const outline = new Path2D()
     for (const edge of face.edges) {
       if (editMode || vertexState?.xRay || !grid || visibleEdges.get(`${face.body.id}:${edge.key}`) === 1) {
-        if (surfaceDepth) drawVisibleEdge(outline, edge.point, edge.next, surfaceDepth)
+        if (depthTest) drawVisibleEdge(outline, edge.point, edge.next)
         else segment(outline, edge.point, edge.next)
       }
     }
@@ -463,7 +751,7 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
     if (editMode && vertexState && selectionMode === 'edge' && face.body.id === vertexState.bodyId) {
       const selectedEdges = new Path2D()
       for (const edge of face.edges.filter(edge => edge.key.split('|').every(id => vertexState.selected.includes(id)))) {
-        if (surfaceDepth) drawVisibleEdge(selectedEdges, edge.point, edge.next, surfaceDepth)
+        if (depthTest) drawVisibleEdge(selectedEdges, edge.point, edge.next)
         else segment(selectedEdges, edge.point, edge.next)
       }
       context.strokeStyle = '#ff9b45'
@@ -483,19 +771,23 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
   if (axisGuide) {
     const origin = new Vector3(...axisGuide.origin)
     const extent = 2 * Math.max(camera.far, camera.position.distanceTo(origin))
-    const direction = new Vector3(...offsetAlongAxis(axisGuide.axis, extent))
-    const path = new Path2D()
-    segment(path, toCamera(origin.clone().sub(direction)), toCamera(origin.clone().add(direction)))
+    const axes = axisGuide.exclude ? (['X', 'Y', 'Z'] as const).filter(axis => axis !== axisGuide.axis) : [axisGuide.axis]
     context.save()
-    context.strokeStyle = guideColors[axisGuide.axis]
     context.lineWidth = 1.5 * width / canvas.clientWidth
-    context.stroke(path)
+    for (const axis of axes) {
+      const direction = new Vector3(...axisDirection(axis, axisGuide.localBody)).multiplyScalar(extent)
+      const path = new Path2D()
+      segment(path, toCamera(origin.clone().sub(direction)), toCamera(origin.clone().add(direction)))
+      context.strokeStyle = guideColors[axis]
+      context.stroke(path)
+    }
     context.restore()
   }
   if (editMode && vertexState && selectionMode === 'vertex') {
     for (const body of bodies.filter(body => body.id === vertexState.bodyId || (vertexState.bodyId === undefined && body.selected))) {
       for (const vertex of meshScreenVertices(body, view, width, height)) {
         if (!vertex.visible && !vertexState.xRay) continue
+        if (depthTest && hits.some(({ triangle }) => triangleDepth(triangle, vertex.x, vertex.y) < vertex.depth - 1e-8)) continue
         const selected = vertexState.selected.includes(vertex.id)
         context.beginPath()
         context.arc(vertex.x, vertex.y, (selected ? 4.5 : 3.6) * width / canvas.clientWidth, 0, Math.PI * 2)
@@ -511,29 +803,47 @@ function draw(canvas: HTMLCanvasElement, bodies: Body[], view: View, grid: boole
       const origin = toCamera(new Vector3(body.x, bodyHeight(body), body.y))
       if (origin.z > near || origin.z < far) continue
       const point = project(origin)
+      if (depthTest && hits.some(({ id, triangle }) =>
+        id !== body.id && triangleDepth(triangle, point.x, point.y) < point.z - 1e-8)) continue
       context.beginPath()
       context.arc(point.x, point.y, 3.2, 0, Math.PI * 2)
       context.fillStyle = '#ffa452'
       context.fill()
     }
   }
-  return faces.reverse().map(face => ({ id: face.body.id, path: face.path }))
+  if (snapPoint) {
+    const point = toCamera(new Vector3(...snapPoint))
+    if (point.z >= far && point.z <= near) {
+      const screen = project(point)
+      const radius = 5 * width / canvas.clientWidth
+      context.save()
+      context.strokeStyle = '#fff08a'
+      context.lineWidth = 2 * width / canvas.clientWidth
+      context.beginPath()
+      context.arc(screen.x, screen.y, radius, 0, 2 * Math.PI)
+      context.stroke()
+      context.restore()
+    }
+  }
+  return hits
 }
 
 export function SceneDrawing({ bodies, view = defaultView, grid = false, cursor = originCursor, editMode = false,
-  selectionMode = 'vertex', vertexState, axisGuide, label, className,
+  selectionMode = 'vertex', vertexState, axisGuide, snapPoint, label, className,
   onPick, onPointerDown, onPointerMove, onPointerUp, onWheel, onContextMenu }: {
   bodies: Body[]; view?: View; grid?: boolean; cursor?: [number, number]; editMode?: boolean; label: string; className?: string
   selectionMode?: MeshSelectionMode
   vertexState?: VertexState
   axisGuide?: AxisGuide
+  snapPoint?: VertexOffset
   onPick?: (id: number | null) => void; onPointerDown?: PointerEventHandler<HTMLCanvasElement>
   onPointerMove?: PointerEventHandler<HTMLCanvasElement>; onPointerUp?: PointerEventHandler<HTMLCanvasElement>
   onWheel?: (event: WheelEvent) => void; onContextMenu?: React.MouseEventHandler<HTMLCanvasElement>
 }) {
   const ref = useRef<HTMLCanvasElement>(null)
   const hits = useRef<Hit[]>([])
-  const scene = useRef({ bodies, view, grid, cursor, editMode, selectionMode, vertexState, axisGuide })
+  const depthBuffer = useRef<Float64Array>(undefined)
+  const scene = useRef({ bodies, view, grid, cursor, editMode, selectionMode, vertexState, axisGuide, snapPoint })
   const wheel = useRef(onWheel)
   const frame = useRef<number | null>(null)
   const requestPaint = useRef<(() => void) | null>(null)
@@ -553,7 +863,7 @@ export function SceneDrawing({ bodies, view = defaultView, grid = false, cursor 
       if (canvas.height !== bufferHeight) canvas.height = bufferHeight
       const latest = scene.current
       hits.current = draw(canvas, latest.bodies, latest.view, latest.grid, latest.cursor, latest.editMode,
-        latest.selectionMode, latest.vertexState, latest.axisGuide)
+        latest.selectionMode, depthBuffer, latest.vertexState, latest.axisGuide, latest.snapPoint)
     }
     function schedule() {
       if (frame.current === null) frame.current = requestAnimationFrame(paint)
@@ -578,9 +888,9 @@ export function SceneDrawing({ bodies, view = defaultView, grid = false, cursor 
     }
   }, [])
   useLayoutEffect(() => {
-    scene.current = { bodies, view, grid, cursor, editMode, selectionMode, vertexState, axisGuide }
+    scene.current = { bodies, view, grid, cursor, editMode, selectionMode, vertexState, axisGuide, snapPoint }
     requestPaint.current?.()
-  }, [bodies, view, grid, cursor, editMode, selectionMode, vertexState, axisGuide])
+  }, [bodies, view, grid, cursor, editMode, selectionMode, vertexState, axisGuide, snapPoint])
   return <canvas ref={ref} className={className} role="img" aria-label={label}
     onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
     onLostPointerCapture={onPointerUp} onContextMenu={onContextMenu}
@@ -591,7 +901,13 @@ export function SceneDrawing({ bodies, view = defaultView, grid = false, cursor 
       const rect = canvas.getBoundingClientRect()
       const x = (event.clientX - rect.left) * canvas.width / rect.width
       const y = (event.clientY - rect.top) * canvas.height / rect.height
-      const context = canvas.getContext('2d')
-      onPick(hits.current.find(hit => context?.isPointInPath(hit.path, x, y))?.id ?? null)
+      let id: number | null = null, depth = Infinity
+      for (const hit of hits.current) {
+        const z = triangleDepth(hit.triangle, x, y)
+        if (z >= depth) continue
+        depth = z
+        id = hit.id
+      }
+      onPick(id)
     }} />
 }

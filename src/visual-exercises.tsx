@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Box, Camera, ChevronDown, Circle, Clock3, Eye, Layers3, Lightbulb, Play, Settings2 } from 'lucide-react'
-import { shuffle, type Region } from './questions'
+import { geometrySnapTargets, shuffle, type GeometrySnapTarget, type Region, type SnapTargetOption } from './questions'
 import { useExerciseDraft, useSaveExerciseDraft } from './exercise-draft'
 import { SceneDrawing, shapes, type Body, type Shape } from './scene-drawing'
 
@@ -85,5 +85,16 @@ export function AxisOption({ colors }: { colors: readonly string[] }) {
   return <span className="axis-option">{colors.map((color, index) => <span key={index} data-axis-color={color}>
     {['X', 'Y', 'Z'][index]}
     <span className="sr-only"> {axisNames[color]}</span>
+  </span>)}</span>
+}
+
+const highlightedElement: Record<GeometrySnapTarget, string> = {
+  Vertex: 'Wyróżniony wierzchołek.', Edge: 'Wyróżniona krawędź.', Face: 'Wyróżniona powierzchnia.',
+}
+
+export function SnapTargetAnswer({ targets }: SnapTargetOption) {
+  return <span className="snap-target-answer">{geometrySnapTargets.map((element, index) => <span key={element}>
+    <span className="snap-target-shape" data-element={element} aria-hidden="true" />
+    <span className="sr-only">{highlightedElement[element]} </span><span>{targets[index]}</span>
   </span>)}</span>
 }

@@ -149,6 +149,7 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
       render()
     },
     pick(id) { scene().onPick(id); render() },
+    contextMenu() { scene().onContextMenu({ preventDefault() {} }); render() },
     wheel(deltaY) { scene().onWheel({ deltaY, deltaMode: 0, preventDefault() {} }); render() },
     click(label) {
       const button = find(tree, node => node.type === 'button' && node.props['aria-label'] === label)
@@ -161,6 +162,19 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
         [node.props.children].flat().some(part => typeof part === 'string' && part.trim() === label))
       assert.ok(button, label)
       button.props.onClick()
+      render()
+    },
+    setDimension(axis, value) {
+      const panel = find(tree, node => typeof node.type === 'function' && node.props?.onSetDimension)
+      const content = panel.type(panel.props)
+      assert.ok(hasClass(content, 'practice-item'))
+      const input = find(content, node => node.props?.['aria-label'] === `Dimensions ${axis}`)
+      input.props.onKeyDown({ key: 'Enter', currentTarget: { value, blur() {} }, preventDefault() {}, stopPropagation() {} })
+      render()
+    },
+    setAbsoluteSnap() {
+      const checkbox = find(tree, node => node.type === 'input' && node.props.type === 'checkbox')
+      checkbox.props.onChange({ target: { checked: true } })
       render()
     },
     rename(value) {
@@ -241,20 +255,38 @@ test('framing includes deformed vertices on a narrow viewport', () => {
   }
 })
 
-test('all mesh and X-Ray exercises remain eligible for randomization', () => {
+test('topics and whole lessons shuffle questions within each phase and preserve correct options', () => {
   const original = Math.random
   Math.random = () => 0
   try {
-    for (const section of questions.lessonSections[2].slice(2)) {
-      const ids = section.questions.map(question => question.id)
-      const randomized = questions.randomizeSession(section.questions).map(question => question.id)
-      assert.notDeepEqual(randomized, ids)
-      assert.deepEqual([...randomized].sort(), [...ids].sort())
+    for (const [lesson, topics] of Object.entries(questions.lessonSections)) {
+      const sets = [
+        ...topics.map(topic => [topic.title, topic.questions]),
+        ['Cała lekcja', questions.wholeLessonQuestions(Number(lesson))],
+      ]
+      for (const [name, items] of sets) {
+        const theory = items.filter(question => question.kind === 'choice')
+        const visual = items.filter(question => question.kind === 'region' || question.kind === 'match')
+        const simulation = items.filter(question => question.kind === 'scene')
+        const originalItems = structuredClone(items)
+        const session = questions.randomizeSession(items)
+
+        // A zero draw moves the first item to the end of each Fisher–Yates shuffle.
+        const expected = [theory, visual, simulation].flatMap(group => [...group.slice(1), ...group.slice(0, 1)])
+        assert.deepEqual(session.map(question => question.id), expected.map(question => question.id), name)
+        for (const question of theory) {
+          const shuffled = session.find(item => item.id === question.id)
+          assert.ok(shuffled, question.id)
+          assert.deepEqual(shuffled.options, [...question.options.slice(1), question.options[0]], question.id)
+          assert.equal(shuffled.options[shuffled.answer], question.options[question.answer], question.id)
+        }
+        assert.deepEqual(items, originalItems, name)
+      }
     }
   } finally { Math.random = original }
 })
 
-test('canvas rendering stays finite and grid density is bounded when framing a large deformation', t => {
+function renderSceneCanvas(t, props) {
   const previous = new Map()
   function stub(name, value) {
     previous.set(name, globalThis[name])
@@ -289,41 +321,71 @@ test('canvas rendering stays finite and grid density is bounded when framing a l
     './scene-depth': depthDrawing,
     react: { useRef: current => ({ current }), useLayoutEffect: effect => effects.push(effect) },
   })
+  let picked
+  const element = SceneDrawing({ label: 'Viewport', grid: true, onPick: id => { picked = id }, ...props })
+  const canvas = {
+    clientWidth: width, clientHeight: height, getContext: () => context, addEventListener() {}, removeEventListener() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width, height }),
+  }
+  element.props.ref.current = canvas
+  const cleanup = effects.map(effect => effect()).filter(Boolean)
+  t.after(() => cleanup.forEach(dispose => dispose()))
+  frame()
+  return {
+    layer, segments, axisPath,
+    pick({ x, y }) {
+      element.props.onClick({ currentTarget: canvas, clientX: x, clientY: y })
+      return picked
+    },
+  }
+}
+
+test('canvas rendering stays finite and grid density is bounded when framing a large deformation', t => {
   const body = drawing.moveMeshPoint({ shape: 'Cube', x: 0, y: 0, scale: 1, selected: true }, '1,-1,-1', 'Z', 250)
   const view = drawing.frameBodies(drawing.defaultView, [body], width / height)
-  const element = SceneDrawing({
-    bodies: [body], view, grid: true, editMode: true, vertexState: { xRay: false, selected: [] }, label: 'Cube',
+  const { layer, segments, axisPath } = renderSceneCanvas(t, {
+    bodies: [body], view, editMode: true, vertexState: { xRay: false, selected: [] },
     axisGuide: { axis: 'X', origin: drawing.meshPointPosition(body, '1,-1,-1') },
   })
-  element.props.ref.current = {
-    clientWidth: width, clientHeight: height, getContext: () => context, addEventListener() {}, removeEventListener() {},
+  assert.ok(layer.data.some((value, index) => index % 4 === 3 && value === 255))
+  assert.ok(segments < 3000)
+  const [[x1, y1], [x2, y2]] = axisPath.points
+  const origin = drawing.bodyScreenPosition({ x: 0, y: 0, height: 0 }, view, width * 2, height * 2)
+  const vertex = drawing.meshScreenVertices(body, view, width * 2, height * 2).find(point => point.id === '1,-1,-1')
+  const [x, y, z] = drawing.meshPointPosition(body, '1,-1,-1')
+  const alongGlobalX = drawing.bodyScreenPosition({ x: x + 5, y: z, height: y }, view, width * 2, height * 2)
+  const distanceToLine = point => Math.abs((x2 - x1) * (y1 - point.y) - (x1 - point.x) * (y2 - y1)) / Math.hypot(x2 - x1, y2 - y1)
+  assert.ok(distanceToLine(vertex) < 1e-8)
+  assert.ok(distanceToLine(alongGlobalX) < 1e-8)
+  assert.ok(distanceToLine(origin) > 1)
+})
+
+test('overlapping Object Mode solids render and select whichever face is in front at each point', t => {
+  const view = { ...drawing.defaultView, azimuth: 0, elevation: 0, ortho: true }
+  const large = { id: 2, shape: 'Cube', x: 0, y: 0, height: 1, scale: 1, selected: false }
+  const small = drawing.rotateBody({ ...large, id: 1, y: 0.58, scale: 0.38, selected: true }, view, 'X', 45)
+  const { layer, pick } = renderSceneCanvas(t, { bodies: [small, large], view })
+  const screen = (x, height3D) => drawing.bodyScreenPosition({ x, y: 1, height: height3D }, view, width, height)
+  const pixel = ({ x, y }) => {
+    const channel = (Math.floor(y * 2) * layer.width + Math.floor(x * 2)) * 4
+    return [...layer.data.slice(channel, channel + 4)]
   }
-  const cleanup = effects.map(effect => effect()).filter(Boolean)
-  try {
-    frame()
-    assert.ok(layer.data.some((value, index) => index % 4 === 3 && value === 255))
-    assert.ok(segments < 3000)
-    const [[x1, y1], [x2, y2]] = axisPath.points
-    const origin = drawing.bodyScreenPosition({ x: 0, y: 0, height: 0 }, view, width * 2, height * 2)
-    const vertex = drawing.meshScreenVertices(body, view, width * 2, height * 2).find(point => point.id === '1,-1,-1')
-    const [x, y, z] = drawing.meshPointPosition(body, '1,-1,-1')
-    const alongGlobalX = drawing.bodyScreenPosition({ x: x + 5, y: z, height: y }, view, width * 2, height * 2)
-    const distanceToLine = point => Math.abs((x2 - x1) * (y1 - point.y) - (x1 - point.x) * (y2 - y1)) / Math.hypot(x2 - x1, y2 - y1)
-    assert.ok(distanceToLine(vertex) < 1e-8)
-    assert.ok(distanceToLine(alongGlobalX) < 1e-8)
-    assert.ok(distanceToLine(origin) > 1)
-  } finally { cleanup.forEach(dispose => dispose()) }
+  const covered = screen(0, 1.42), exposed = screen(0, 1.05)
+  assert.deepEqual(pixel(covered), pixel(screen(0.7, 1.42)))
+  assert.notDeepEqual(pixel(exposed), pixel(screen(0.7, 1.05)))
+  assert.equal(pick(covered), large.id)
+  assert.equal(pick(exposed), small.id)
 })
 
 test('overlapping faces use pixel depth independently of their drawing order', () => {
-  const { rasterizeFace } = depthDrawing
+  const { rasterizeFace, screenTriangles } = depthDrawing
   const rear = [{ x: 0, y: 0, z: 0.4 }, { x: 8, y: 0, z: 0.4 }, { x: 0, y: 8, z: 0.4 }]
   const angled = [{ x: 0, y: 0, z: 0.1 }, { x: 8, y: 0, z: 0.8 }, { x: 0, y: 8, z: 0.1 }]
   const colors = [[240, 160, 80], [95, 95, 95]]
   for (const order of [[0, 1], [1, 0]]) {
     const image = { width: 8, height: 8, data: new Uint8ClampedArray(8 * 8 * 4) }
-    const depth = new Float32Array(64).fill(Infinity)
-    for (const index of order) rasterizeFace([rear, angled][index], depth, image, colors[index])
+    const depth = new Float64Array(64).fill(Infinity)
+    for (const index of order) rasterizeFace(screenTriangles([rear, angled][index]), depth, image, colors[index])
     assert.deepEqual([...image.data.slice(0, 3)], colors[1])
     assert.deepEqual([...image.data.slice(5 * 4, 5 * 4 + 3)], colors[0])
   }
@@ -489,7 +551,7 @@ for (const goal of ['add', 'delete', 'rename', 'context', 'pan', 'zoom']) {
       viewport.key('Enter')
       assert.equal(viewport.draft().bodies[0].name, 'Nowa kostka')
     }
-    if (goal === 'context') viewport.scene().onContextMenu({ preventDefault() {} })
+    if (goal === 'context') viewport.contextMenu()
     if (goal === 'pan') {
       viewport.pointer('onPointerDown', 150, 100, { button: 1, shiftKey: true })
       viewport.pointer('onPointerMove', 150, 145)
@@ -568,6 +630,497 @@ test('whole lessons omit repeated tasks while keeping distinct practice and topi
     assert.ok(second.some(question => question.action === action), action)
   }
 })
+
+test('lesson 3 includes all eight transform topics and their exercises', () => {
+  const sections = questions.lessonSections[3]
+  assert.deepEqual(sections.map(({ number, title }) => [number, title]), [
+    [1, 'Precyzyjne transformacje'], [2, 'Zależność Scale i Dimensions'], [3, 'Resetowanie transformacji'],
+    [4, 'Global i Local — orientacja transformacji'], [5, 'Object Origin i Pivot Point'],
+    [6, 'Jednostki i rzeczywiste wymiary'], [7, 'Snap — przyciąganie'], [8, 'Duplikowanie i rozmieszczanie obiektów'],
+  ])
+  assert.deepEqual(questions.wholeLessonQuestions(3), sections.flatMap(section => section.questions))
+  assert.deepEqual(questions.wholeLessonQuestions(3)
+    .filter(question => question.kind === 'scene' && questions.precisionTask(question.action))
+    .map(question => question.action).sort(),
+    Object.keys(questions.precisionTasks).sort())
+})
+
+for (const length of ['0,4', '40cm']) {
+  test(`metric dimensions accept ${length} and keep Item closed until N`, t => {
+    const viewport = mountViewport('set-metric-width')
+    t.after(viewport.close)
+    assert.equal(viewport.draft().item, false)
+    viewport.key('KeyN')
+    viewport.setDimension('X', '40kg')
+    assert.equal(drawing.bodyDimensions(viewport.scene().bodies[0])[0], 2)
+    viewport.setDimension('X', length)
+    assert.equal(drawing.bodyDimensions(viewport.scene().bodies[0])[0], 0.4)
+    assert.equal(viewport.completions(), 1)
+  })
+}
+
+function xDrag(viewport, distance) {
+  const { bodies, view } = viewport.scene()
+  const body = bodies[0]
+  const start = drawing.bodyScreenPosition(body, view, width, height)
+  const end = drawing.bodyScreenPosition(drawing.moveMeshPoint(body, '', 'X', distance), view, width, height)
+  return { start, end }
+}
+
+test('Increment moves by a relative step and Ctrl temporarily inverts the magnet', t => {
+  const viewport = mountViewport('snap-increment')
+  t.after(viewport.close)
+  const { start, end } = xDrag(viewport, 0.8)
+  viewport.pointer('onPointerMove', start.x, start.y)
+  viewport.key('Tab', { shiftKey: true })
+  assert.equal(viewport.draft().snapEnabled, true)
+  assert.equal(viewport.scene().editMode, false)
+  viewport.key('KeyG')
+  viewport.key('KeyX')
+  viewport.pointer('onPointerMove', end.x, end.y, { ctrlKey: true })
+  assert.ok(Math.abs(viewport.scene().bodies[0].x - 1.15) < 1e-8)
+  viewport.pointer('onPointerMove', end.x, end.y)
+  assert.ok(Math.abs(viewport.scene().bodies[0].x - 1.35) < 1e-8)
+  viewport.key('Enter')
+  assert.equal(viewport.completions(), 1)
+})
+
+test('Absolute Increment Snap aligns the off-grid origin to the grid', t => {
+  const viewport = mountViewport('snap-increment')
+  t.after(viewport.close)
+  const { start, end } = xDrag(viewport, 0.8)
+  viewport.click('Snapping')
+  viewport.setAbsoluteSnap()
+  viewport.key('Escape')
+  viewport.click('Snap')
+  viewport.pointer('onPointerMove', start.x, start.y)
+  viewport.key('KeyG')
+  viewport.key('KeyX')
+  viewport.pointer('onPointerMove', end.x, end.y)
+  assert.equal(viewport.scene().bodies[0].x, 1)
+  viewport.key('Enter')
+  assert.equal(viewport.completions(), 0)
+})
+
+for (const [mode, goal] of [['Vertex', 'snap-vertex'], ['Edge', 'snap-edge'], ['Face', 'snap-face']]) {
+  test(`${mode} snaps to the corresponding part of the unselected mesh`, t => {
+    const viewport = mountViewport(goal)
+    t.after(viewport.close)
+    viewport.click('Snapping')
+    viewport.menuButton(mode)
+    viewport.click('Snap')
+    const { bodies, view } = viewport.scene()
+    const [cube, target] = bodies
+    const point = mode === 'Vertex' ? drawing.meshPointPosition(target, '1,1,1')
+      : mode === 'Edge' ? [target.x, 2, 1] : [target.x, 2, 0]
+    const end = drawing.bodyScreenPosition({ x: point[0], height: point[1], y: point[2] }, view, width, height)
+    const start = drawing.bodyScreenPosition(cube, view, width, height)
+    viewport.pointer('onPointerMove', start.x, start.y)
+    viewport.key('KeyG')
+    viewport.pointer('onPointerMove', end.x, end.y)
+    const hit = viewport.scene().snapPoint
+    assert.ok(hit, mode)
+    point.forEach((value, index) => assert.ok(Math.abs(value - hit[index]) < 1e-8))
+    assert.equal(viewport.completions(), 0)
+    viewport.key('Enter')
+    assert.equal(viewport.completions(), 1)
+    const moved = viewport.scene().bodies[0]
+    if (mode === 'Face') assert.ok(drawing.bodyHeight(moved) > point[1])
+    const corner = drawing.closestMeshPoint(moved, point)
+    point.forEach((value, index) => assert.ok(Math.abs(value - corner[index]) < 1e-8))
+  })
+}
+
+for (const [mode, pointFor] of [
+  ['Vertex', target => drawing.meshPointPosition(target, '1,-1,1')],
+  ['Edge', target => [target.x + 1, 0.6, 1]],
+]) {
+  test(`${mode} snaps to the front corner without embedding the small cube`, t => {
+    const viewport = mountViewport(`snap-${mode.toLowerCase()}`)
+    t.after(viewport.close)
+    viewport.click('Snapping')
+    viewport.menuButton(mode)
+    viewport.click('Snap')
+    const { bodies: [cube, target], view } = viewport.scene()
+    const [x, y, z] = pointFor(target)
+    const start = drawing.bodyScreenPosition(cube, view, width, height)
+    const end = drawing.bodyScreenPosition({ x, y: z, height: y }, view, width, height)
+    viewport.pointer('onPointerMove', start.x, start.y)
+    viewport.key('KeyG')
+    viewport.pointer('onPointerMove', end.x, end.y)
+    const { bodies: [moved], snapPoint } = viewport.scene()
+    assert.ok(snapPoint?.every((value, index) => Math.abs(value - [x, y, z][index]) < 1e-8))
+    const inner = drawing.meshVertexIds(moved).map(id => drawing.meshPointPosition(moved, id))
+    const outer = drawing.meshVertexIds(target).map(id => drawing.meshPointPosition(target, id))
+    assert.ok([0, 1, 2].some(axis => {
+      const a = inner.map(point => point[axis]), b = outer.map(point => point[axis])
+      return Math.max(...a) <= Math.min(...b) + 1e-8 || Math.min(...a) >= Math.max(...b) - 1e-8
+    }), 'the snapped solids should touch without overlapping')
+    viewport.key('Enter')
+    assert.equal(viewport.completions(), 1)
+  })
+}
+
+test('Vertex and Edge ignore targets hidden inside another solid', () => {
+  const view = { ...drawing.defaultView, azimuth: 0, elevation: 0, ortho: true }
+  const outer = { id: 2, shape: 'Cube', x: 0, y: 0, height: 1, scale: 1 }
+  const inner = { ...outer, id: 3, scale: 0.25 }
+  for (const [mode, x] of [['Vertex', 0.25], ['Edge', 0]]) {
+    const screen = drawing.bodyScreenPosition({ x, y: 0.25, height: 1.25 }, view, width, height)
+    assert.equal(drawing.snapPointAtPointer([inner], mode, view, width, height, screen.x, screen.y)?.bodyId, inner.id)
+    assert.equal(drawing.snapPointAtPointer([outer, inner], mode, view, width, height, screen.x, screen.y), undefined)
+  }
+})
+
+test('Face snapping keeps the entire dragged cube outside the front face', t => {
+  const viewport = mountViewport('snap-face')
+  t.after(viewport.close)
+  viewport.key('Numpad1')
+  viewport.click('Snapping')
+  viewport.menuButton('Face')
+  viewport.click('Snap')
+  const { bodies, view } = viewport.scene()
+  const [cube, target] = bodies
+  const targetPixel = drawing.bodyScreenPosition({ x: target.x, height: 1, y: 1 }, view, width, height)
+  const start = drawing.bodyScreenPosition(cube, view, width, height)
+  viewport.pointer('onPointerMove', start.x, start.y)
+  viewport.key('KeyG')
+  viewport.pointer('onPointerMove', targetPixel.x, targetPixel.y)
+  assert.ok(viewport.scene().snapPoint)
+  viewport.key('Enter')
+  const moved = viewport.scene().bodies[0]
+  const depths = drawing.meshVertexIds(moved).map(id => drawing.meshPointPosition(moved, id)[2])
+  assert.ok(Math.abs(Math.min(...depths) - 1) < 1e-8)
+  assert.ok(depths.every(depth => depth >= 1 - 1e-8))
+  assert.equal(viewport.completions(), 1)
+})
+
+test('Face snapping with a Z lock lands on the surface without changing X or Y', t => {
+  const viewport = mountViewport('snap-face')
+  t.after(viewport.close)
+  viewport.key('KeyG')
+  viewport.key('KeyX')
+  for (const digit of '3.35') viewport.key(digit)
+  viewport.key('Enter')
+  viewport.click('Snapping')
+  viewport.menuButton('Face')
+  viewport.click('Snap')
+  const { bodies, view } = viewport.scene()
+  const cube = bodies[0]
+  const targetPixel = drawing.bodyScreenPosition({ x: 1.05, height: 2, y: 0.1 }, view, width, height)
+  const start = drawing.bodyScreenPosition(cube, view, width, height)
+  viewport.pointer('onPointerMove', start.x, start.y)
+  viewport.key('KeyG')
+  viewport.key('KeyZ')
+  viewport.pointer('onPointerMove', targetPixel.x, targetPixel.y)
+  assert.ok(viewport.scene().snapPoint)
+  viewport.key('Enter')
+  const moved = viewport.scene().bodies[0]
+  assert.equal(moved.x, cube.x)
+  assert.equal(moved.y, cube.y)
+  const heights = drawing.meshVertexIds(moved).map(id => drawing.meshPointPosition(moved, id)[1])
+  assert.ok(Math.abs(Math.min(...heights) - 2) < 1e-8)
+  assert.equal(viewport.completions(), 1)
+})
+
+test('Grid snap uses the grid under the cursor', () => {
+  const view = drawing.defaultView
+  const pixel = drawing.bodyScreenPosition({ x: 1.32, y: -0.74, height: 0 }, view, width, height)
+  assert.deepEqual(drawing.snapPointAtPointer([], 'Grid', view, width, height, pixel.x, pixel.y)?.point, [1, 0, -1])
+})
+
+test('Shift+D starts moving the copy immediately and one undo removes it', t => {
+  const viewport = mountViewport('duplicate-z')
+  t.after(viewport.close)
+  const original = viewport.scene().bodies[0]
+  viewport.key('KeyD', { shiftKey: true })
+  assert.deepEqual(viewport.scene().bodies.map(body => [body.name, body.selected]), [['Board', false], ['Board.001', true]])
+  viewport.key('KeyZ')
+  for (const digit of '0,6') viewport.key(digit)
+  viewport.key('Enter')
+  const [board, copy] = viewport.scene().bodies
+  assert.equal(drawing.bodyHeight(board), drawing.bodyHeight(original))
+  assert.ok(Math.abs(drawing.bodyHeight(copy) - drawing.bodyHeight(original) - 0.6) < 1e-8)
+  assert.deepEqual(drawing.bodyDimensions(board), drawing.bodyDimensions(copy))
+  assert.equal(viewport.completions(), 1)
+  viewport.key('KeyZ', { ctrlKey: true })
+  assert.deepEqual(viewport.scene().bodies, [original])
+})
+
+test('canceling movement after Duplicate Objects leaves the copy in place', t => {
+  const viewport = mountViewport('duplicate-z')
+  t.after(viewport.close)
+  viewport.contextMenu()
+  viewport.menuButton('Duplicate Objects')
+  viewport.key('Escape')
+  const [original, copy] = viewport.scene().bodies
+  assert.deepEqual(drawing.meshPointPosition(original, ''), drawing.meshPointPosition(copy, ''))
+  assert.equal(copy.selected, true)
+  assert.equal(viewport.completions(), 0)
+})
+
+test('pressing the same axis twice switches Global movement to Local and a third press unlocks it', t => {
+  const viewport = mountViewport('move-local-x')
+  t.after(viewport.close)
+  viewport.key('KeyG')
+  viewport.key('KeyX')
+  assert.equal(viewport.scene().axisGuide.localBody, undefined)
+  viewport.key('KeyX')
+  assert.ok(viewport.scene().axisGuide.localBody)
+  viewport.key('KeyX')
+  assert.equal(viewport.scene().axisGuide, undefined)
+  viewport.key('KeyX')
+  viewport.key('Digit2', { key: '2' })
+  viewport.key('Enter')
+  assert.equal(viewport.completions(), 0)
+  viewport.key('KeyZ', { ctrlKey: true })
+  viewport.key('KeyG')
+  viewport.key('KeyX')
+  viewport.key('KeyX')
+  viewport.key('Digit2', { key: '2' })
+  const preview = viewport.scene().bodies[0]
+  assert.ok(Math.abs(preview.x - 2 * Math.cos(40 * Math.PI / 180)) < 1e-8)
+  assert.ok(Math.abs(preview.y + 2 * Math.sin(40 * Math.PI / 180)) < 1e-8)
+  assert.equal(viewport.completions(), 0)
+  viewport.key('Enter')
+  assert.equal(viewport.completions(), 1)
+})
+
+test('choosing Local in the viewport header scales the rotated body along its own X axis', t => {
+  const viewport = mountViewport('scale-local-x')
+  t.after(viewport.close)
+  viewport.menuButton('Global')
+  viewport.menuButton('Local')
+  assert.equal(viewport.draft().orientation, 'Local')
+  viewport.key('KeyS')
+  viewport.key('KeyX')
+  for (const digit of '1.5') viewport.key(digit)
+  const before = drawing.bodyTransformValues(viewport.draft().bodies[0])
+  const preview = drawing.bodyTransformValues(viewport.scene().bodies[0])
+  assert.ok(Math.abs(preview.scale[0] - before.scale[0] * 1.5) < 1e-8)
+  assert.ok(Math.abs(preview.scale[1] - before.scale[1]) < 1e-8)
+  assert.ok(Math.abs(preview.rotation[2] - before.rotation[2]) < 1e-8)
+  viewport.key('Enter')
+  assert.equal(viewport.completions(), 1)
+})
+
+for (const menu of ['Object', 'context menu']) {
+  test(`${menu} → Set Origin moves the origin to the 3D cursor and leaves the vertices in place`, t => {
+    const viewport = mountViewport('origin-to-cursor')
+    t.after(viewport.close)
+    const before = viewport.scene().bodies[0]
+    if (menu === 'Object') viewport.menuButton('Object')
+    else viewport.contextMenu()
+    viewport.menuButton('Set Origin')
+    viewport.menuButton('Origin to 3D Cursor')
+    const after = viewport.scene().bodies[0]
+    assert.deepEqual(drawing.meshPointPosition(after, ''), [2, 0, 1])
+    for (const vertex of drawing.meshVertexIds(before)) {
+      const position = drawing.meshPointPosition(after, vertex)
+      drawing.meshPointPosition(before, vertex).forEach((value, index) => assert.ok(Math.abs(position[index] - value) < 1e-8))
+    }
+    assert.equal(viewport.completions(), 1)
+  })
+}
+
+test('rotating the door swings its geometry around the stationary hinge', t => {
+  const viewport = mountViewport('rotate-at-origin')
+  t.after(viewport.close)
+  const before = viewport.scene().bodies[0]
+  const vertex = '1,1,1'
+  const start = drawing.meshPointPosition(before, vertex)
+  const hinge = drawing.meshPointPosition(before, '')
+  viewport.key('KeyR')
+  viewport.key('KeyZ')
+  for (const digit of '90') viewport.key(digit)
+  viewport.key('Enter')
+  const after = viewport.scene().bodies[0]
+  assert.deepEqual(drawing.meshPointPosition(after, ''), hinge)
+  const end = drawing.meshPointPosition(after, vertex)
+  assert.ok(Math.abs(end[0] - hinge[0] - (start[2] - hinge[2])) < 1e-8)
+  assert.ok(Math.abs(end[2] - hinge[2] + (start[0] - hinge[0])) < 1e-8)
+  assert.equal(viewport.completions(), 1)
+})
+
+test('scaling to a target width uses the starting dimension rather than the base mesh size', t => {
+  const viewport = mountViewport('scale-to-width')
+  t.after(viewport.close)
+  assert.equal(viewport.draft().item, false)
+  viewport.key('KeyN')
+  assert.equal(viewport.draft().item, true)
+  assert.deepEqual(drawing.bodyDimensions(viewport.scene().bodies[0]), [6, 2, 2])
+  viewport.key('KeyS')
+  viewport.key('KeyX')
+  for (const digit of '1,5') viewport.key(digit)
+  assert.deepEqual(drawing.bodyDimensions(viewport.scene().bodies[0]), [9, 2, 2])
+  assert.equal(viewport.completions(), 0)
+  viewport.key('Enter')
+  assert.deepEqual(drawing.bodyTransformValues(viewport.scene().bodies[0]).scale, [4.5, 1, 1])
+  assert.equal(viewport.completions(), 1)
+})
+
+test('entering a dimension sets the absolute size and recalculates its scale', t => {
+  const viewport = mountViewport('set-dimension-y')
+  t.after(viewport.close)
+  assert.equal(viewport.draft().item, false)
+  viewport.key('KeyN')
+  viewport.setDimension('Y', '0')
+  assert.deepEqual(drawing.bodyDimensions(viewport.scene().bodies[0]), [2, 2, 2])
+  viewport.setDimension('Y', '7')
+  assert.equal(viewport.completions(), 0)
+  viewport.setDimension('Y', '3,5')
+  assert.deepEqual(drawing.bodyDimensions(viewport.scene().bodies[0]), [2, 3.5, 2])
+  assert.deepEqual(drawing.bodyTransformValues(viewport.scene().bodies[0]).scale, [1, 1.75, 1])
+  assert.equal(viewport.completions(), 1)
+})
+
+test('Alt+G clears object location and keeps the deformed mesh', t => {
+  const viewport = mountViewport('clear-location')
+  t.after(viewport.close)
+  const start = viewport.scene().bodies[0]
+  viewport.key('KeyR', { altKey: true })
+  assert.equal(viewport.completions(), 0)
+  viewport.key('KeyG', { altKey: true })
+  const result = viewport.scene().bodies[0]
+  assert.deepEqual(drawing.meshPointPosition(result, ''), [0, 0, 0])
+  assert.deepEqual(result.vertexOffsets, start.vertexOffsets)
+  assert.equal(viewport.completions(), 1)
+  viewport.key('KeyZ', { ctrlKey: true })
+  assert.deepEqual(drawing.meshPointPosition(viewport.scene().bodies[0], ''), drawing.meshPointPosition(start, ''))
+})
+
+for (const [goal, shortcut, cleared, preserved, values] of [
+  ['clear-rotation', 'KeyR', 'rotation', 'scale', [0, 0, 0]],
+  ['clear-scale', 'KeyS', 'scale', 'rotation', [1, 1, 1]],
+]) {
+  test(`${goal} resets only the requested transform in Object Mode`, t => {
+    const viewport = mountViewport(goal)
+    t.after(viewport.close)
+    const start = viewport.scene().bodies[0]
+    viewport.key('Tab')
+    viewport.key(shortcut, { altKey: true })
+    assert.deepEqual(viewport.scene().bodies[0], start)
+    assert.equal(viewport.completions(), 0)
+    viewport.key('Tab')
+    viewport.key(shortcut, { altKey: true })
+    const result = viewport.scene().bodies[0]
+    const before = drawing.bodyTransformValues(start)
+    const after = drawing.bodyTransformValues(result)
+    for (const [index, value] of values.entries()) {
+      assert.ok(Math.abs(after[cleared][index] - value) < 1e-8)
+      assert.ok(Math.abs(after[preserved][index] - before[preserved][index]) < 1e-8)
+    }
+    assert.deepEqual(drawing.meshPointPosition(result, ''), drawing.meshPointPosition(start, ''))
+    assert.equal(viewport.completions(), 1)
+  })
+}
+
+test('numeric object movement adds to the initial position and checks the signed distance', t => {
+  const viewport = mountViewport('precision-move-x')
+  t.after(viewport.close)
+  assert.equal(viewport.scene().editMode, false)
+  assert.equal(viewport.scene().bodies[0].x, 3)
+  viewport.key('KeyG')
+  viewport.key('KeyX')
+  viewport.key('Minus', { key: '-' })
+  viewport.key('Digit2', { key: '2' })
+  viewport.key('Enter')
+  assert.equal(viewport.completions(), 0)
+  viewport.key('KeyZ', { ctrlKey: true })
+  viewport.key('KeyG', { deferRender: true })
+  viewport.key('KeyX', { deferRender: true })
+  viewport.key('Digit2', { key: '2' })
+  assert.equal(viewport.scene().bodies[0].x, 5)
+  assert.equal(viewport.draft().bodies[0].x, 3)
+  viewport.key('Enter')
+  assert.equal(viewport.draft().bodies[0].x, 5)
+  assert.equal(viewport.completions(), 1)
+})
+
+test('plane movement tracks the mouse without changing the excluded coordinate', t => {
+  const viewport = mountViewport('precision-move-xy')
+  t.after(viewport.close)
+  const start = viewport.draft().bodies[0]
+  const { view } = viewport.scene()
+  const origin = drawing.bodyScreenPosition(start, view, width, height)
+  viewport.pointer('onPointerMove', 300, 180)
+  viewport.key('KeyG')
+  viewport.key('KeyZ', { shiftKey: true })
+  assert.equal(viewport.scene().axisGuide.exclude, true)
+  function checkPosition(body, dx, dy) {
+    const point = drawing.bodyScreenPosition(body, view, width, height)
+    assert.ok(Math.hypot(point.x - origin.x - dx, point.y - origin.y - dy) < 1e-8)
+    assert.equal(drawing.bodyHeight(body), drawing.bodyHeight(start))
+  }
+  for (const [dx, dy] of [[50, 0], [0, -40], [-30, 20], [0, 0]]) {
+    viewport.pointer('onPointerMove', 300 + dx, 180 + dy)
+    checkPosition(viewport.scene().bodies[0], dx, dy)
+  }
+  viewport.pointer('onPointerDown', 350, 140)
+  checkPosition(viewport.draft().bodies[0], 50, -40)
+  assert.equal(viewport.completions(), 1)
+})
+
+test('plane movement also tracks an angled orthographic view and stays bounded near the horizon', () => {
+  const body = { shape: 'Cube', x: 0, y: 0, height: 1, scale: 1 }
+  const ortho = { ...drawing.defaultView, ortho: true }
+  const start = drawing.bodyScreenPosition(body, ortho, width, height)
+  const offset = drawing.meshPointViewOffset(body, '', ortho, width, height, -35, 40, 'Z')
+  const end = drawing.bodyScreenPosition(drawing.offsetMeshPoint(body, '', offset), ortho, width, height)
+  assert.ok(Math.hypot(end.x - start.x + 35, end.y - start.y - 40) < 1e-8)
+
+  const front = { ...ortho, azimuth: 0, elevation: 0, y: 1 }
+  const [x, y, z] = drawing.meshPointViewOffset(body, '', front, width, height, 45, -45, 'Z')
+  assert.ok(x > 0)
+  assert.equal(y, 0)
+  assert.equal(z, 0)
+
+  const nearHorizon = { ...front, ortho: false, elevation: 0.02 }
+  const farOffset = drawing.meshPointViewOffset(body, '', nearHorizon, width, height, 65, -200, 'Z')
+  assert.ok(Math.hypot(...farOffset) < nearHorizon.distance * 2)
+  assert.equal(farOffset[1], 0)
+})
+
+test('rotating about global Z previews the signed angle on the mesh and grades once confirmed', t => {
+  const viewport = mountViewport('precision-rotate-z')
+  t.after(viewport.close)
+  viewport.key('KeyR', { deferRender: true })
+  viewport.key('KeyZ', { deferRender: true })
+  viewport.key('Minus', { key: '-', deferRender: true })
+  viewport.key('Digit4', { key: '4', deferRender: true })
+  viewport.key('Digit5', { key: '5' })
+  const [x, y, z] = drawing.meshPointPosition(viewport.scene().bodies[0], '1,-1,1')
+  assert.ok(Math.abs(x) < 1e-10)
+  assert.equal(y, 0)
+  assert.ok(Math.abs(z - Math.SQRT2) < 1e-10)
+  assert.equal(viewport.completions(), 0)
+  viewport.key('NumpadEnter', { key: 'Enter' })
+  assert.ok(Math.abs(drawing.bodyTransformValues(viewport.draft().bodies[0]).rotation[2] + 45) < 1e-10)
+  assert.equal(viewport.completions(), 1)
+})
+
+for (const { goal, key, shiftKey, input, scales } of [
+  { goal: 'precision-scale-x', key: 'KeyX', shiftKey: false, input: '0,5', scales: [0.5, 1, 1] },
+  { goal: 'precision-scale-xy', key: 'KeyZ', shiftKey: true, input: '2', scales: [2, 2, 1] },
+]) {
+  test(`numeric scale changes only the requested axes (${goal})`, t => {
+    const viewport = mountViewport(goal)
+    t.after(viewport.close)
+    viewport.key('KeyS')
+    viewport.key(key, { shiftKey })
+    for (const character of input) viewport.key(character)
+    assert.deepEqual(drawing.bodyTransformValues(viewport.scene().bodies[0]).scale, scales)
+    assert.equal(viewport.completions(), 0)
+    viewport.key('Escape')
+    assert.deepEqual(drawing.bodyTransformValues(viewport.scene().bodies[0]).scale, [1, 1, 1])
+    viewport.key('KeyS')
+    viewport.key(key, { shiftKey })
+    for (const character of input.replace(',', '.')) viewport.key(character)
+    viewport.key('Enter')
+    assert.deepEqual(drawing.bodyTransformValues(viewport.draft().bodies[0]).scale, scales)
+    assert.equal(viewport.completions(), 1)
+  })
+}
 
 test('renaming the cube in Edit Mode completes the rename exercise', t => {
   const viewport = mountViewport('rename')
@@ -961,7 +1514,7 @@ for (const kind of ['choice', 'region']) {
     let root
     loadSource('main.tsx', {
       react, './course': course, './style.css': {},
-      './questions': { ...questions, lessonSections: { 1: [topic] }, randomizeSession: items => items },
+      './questions': { ...questions, lessonSections: { 1: [topic] } },
       './scene-exercise': {}, './visual-exercises': visual,
       'react-dom/client': { createRoot: () => ({ render(element) { root = element } }) },
       'motion/react': {
@@ -992,7 +1545,9 @@ for (const kind of ['choice', 'region']) {
       const options = byClass(tree, 'options').props.children
       assert.equal(options.length, 4)
       assert.ok(options.every(option => !option.props.disabled))
-      options[question.answer].props.onClick()
+      const correct = options.find(option => byClass(option, 'option-label')?.props.children === question.options[question.answer])
+      assert.ok(correct)
+      correct.props.onClick()
       byClass(render(), 'quiz-actions').props.children[1].props.onClick()
     } else {
       const diagram = find(tree, node => node.type === visual.InterfaceExercise)

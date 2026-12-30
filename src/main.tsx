@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { lessonSections, questions, randomizeSession, wholeLessonQuestions, type Question } from './questions'
 import { SceneExercise } from './scene-exercise'
-import { AxisOption, InterfaceExercise, MatchExercise } from './visual-exercises'
+import { AxisOption, InterfaceExercise, MatchExercise, SnapTargetAnswer } from './visual-exercises'
 import { courseModules } from './course'
 import './style.css'
 
@@ -379,9 +379,13 @@ function App() {
             {active.kind === 'choice' && <div className="options" aria-label="Odpowiedzi">{active.options.map((option, optionIndex) => {
               const correct = currentAnswer && optionIndex === active.answer
               const wrongOption = currentAnswer && !currentAnswer.correct && optionIndex === selected
+              const illustrated = typeof option !== 'string' && 'targets' in option
               return <button className={`option ${selected === optionIndex ? 'selected' : ''} ${correct ? 'correct' : ''} ${wrongOption ? 'incorrect' : ''}`}
-                key={typeof option === 'string' ? option : option.join('-')} disabled={Boolean(currentAnswer)} aria-pressed={selected === optionIndex} onClick={() => { setSelected(optionIndex); mainRef.current?.focus() }}>
-                <kbd>{optionIndex + 1}</kbd>{typeof option === 'string' ? <span className="option-label">{option}</span> : <AxisOption colors={option} />}
+                key={typeof option === 'string' ? option : (illustrated ? option.targets : option).join('-')}
+                disabled={Boolean(currentAnswer)} aria-pressed={selected === optionIndex} onClick={() => { setSelected(optionIndex); mainRef.current?.focus() }}>
+                <kbd>{optionIndex + 1}</kbd>
+                {typeof option === 'string' ? <span className="option-label">{option}</span>
+                  : illustrated ? <SnapTargetAnswer targets={option.targets} /> : <AxisOption colors={option} />}
                 {correct ? <Check size={18} aria-label="Poprawna odpowiedź" /> : wrongOption ? <X size={18} aria-label="Błędna odpowiedź" />
                   : !currentAnswer && <span className="option-marker" aria-hidden="true" />}
               </button>
