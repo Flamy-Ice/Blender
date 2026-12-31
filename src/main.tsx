@@ -77,7 +77,6 @@ function App() {
   const draftId = `${session?.attempt ?? 'previous'}:${active?.id ?? ''}`
   const activeLesson = session ? lessonFromSet(session.setId) : null
   const activeCourse = activeLesson ? lessonsByNumber.get(activeLesson.day) : undefined
-  const activeModule = activeCourse?.module
   const activeTopic = active && activeCourse
     ? activeCourse.lesson.topics.find(section => section.questions.some(question => question.id === active.id))
     : undefined
@@ -207,6 +206,10 @@ function App() {
   const advanceButton = session && <button className="button primary" onClick={finishOrNext}>
     {index + 1 === session.items.length ? 'Zobacz wynik' : 'Następne pytanie'} <ArrowRight size={17} />
   </button>
+  const feedback = currentAnswer && active && <div className={`explanation ${currentAnswer.correct ? 'feedback-correct' : 'feedback-incorrect'}`} role="status">
+    <strong>{currentAnswer.correct ? <Check size={17} /> : <X size={16} />}{currentAnswer.correct ? 'Zaliczone' : 'Niezaliczone'}</strong>
+    <p>{active.explanation}</p>
+  </div>
   const previousTopic = topicIndex > 0 ? resultSections?.[topicIndex - 1] : undefined
   const resultTopic = topicIndex >= 0 ? resultSections?.[topicIndex] : undefined
   const resultTitle = resultTopic?.title ?? result?.name
@@ -351,11 +354,18 @@ function App() {
         </div>}
 
         {page === 'session' && session && active && <div className={`session${active.kind === 'scene' ? ' viewport-session' : ''}`}>
-          <div className="quiz-controls">
-            <div className="section-heading quiz-toolbar">
+          <header className="quiz-controls">
+            <div className="quiz-toolbar">
               <button className="text-button quiz-back" onClick={() => openLesson(activeLesson?.day)}>
                 <span className="quiz-back-icon"><ArrowLeft size={15} aria-hidden="true" /></span> Wróć do lekcji
               </button>
+              <div className="quiz-context">
+                <BookOpen size={17} aria-hidden="true" />
+                <div>
+                  {activeCourse && <p className="quiz-context-lesson">{activeCourse.lesson.title}</p>}
+                  <p className="quiz-context-topic">{activeTopic?.title ?? session.name}</p>
+                </div>
+              </div>
               <span className="quiz-step" aria-label={`Pytanie ${index + 1} z ${session.items.length}`}>
                 {index + 1}<span aria-hidden="true">/</span>{session.items.length}
               </span>
@@ -363,13 +373,10 @@ function App() {
             <div className="progress-track" role="progressbar" aria-label="Odpowiedzi w sesji" aria-valuenow={answers.length} aria-valuemax={session.items.length}>
               <motion.div initial={false} animate={{ width: `${answers.length / session.items.length * 100}%` }} transition={{ duration: reducedMotion ? 0 : 0.3 }} />
             </div>
-            {activeModule && <div className="quiz-context">
-              <BookOpen size={16} aria-hidden="true" />
-              <div><p>{activeModule.title}</p><p>{activeTopic?.title ?? session.name}</p></div>
-            </div>}
-          </div>
+          </header>
           <AnimatePresence initial={false} mode="wait" propagate>
-          <motion.section key={active.id} className="panel question" data-question-id={active.id}
+          <motion.section key={active.id} className="panel question" data-question-id={active.id} data-kind={active.kind}
+            aria-labelledby="active-question-title"
             initial={reducedMotion ? false : 'enter'} animate={reducedMotion ? { opacity: 1 } : 'visible'}
             exit={reducedMotion ? undefined : 'exit'} variants={screenFade}
             onAnimationStart={definition => {
@@ -378,38 +385,44 @@ function App() {
               target?.focus({ preventScroll: true })
               window.scrollTo(0, 0)
             }}>
-            <h1>{active.prompt}</h1>
-            {active.kind === 'choice' && <div className="options" aria-label="Odpowiedzi">{active.options.map((option, optionIndex) => {
-              const correct = currentAnswer && optionIndex === active.answer
-              const wrongOption = currentAnswer && !currentAnswer.correct && optionIndex === selected
-              const illustrated = typeof option !== 'string' && 'targets' in option
-              return <button className={`option ${selected === optionIndex ? 'selected' : ''} ${correct ? 'correct' : ''} ${wrongOption ? 'incorrect' : ''}`}
-                key={typeof option === 'string' ? option : (illustrated ? option.targets : option).join('-')}
-                disabled={Boolean(currentAnswer)} aria-pressed={selected === optionIndex} onClick={() => { setSelected(optionIndex); mainRef.current?.focus() }}>
-                <kbd>{optionIndex + 1}</kbd>
-                {typeof option === 'string' ? <span className="option-label">{option}</span>
-                  : illustrated ? <SnapTargetAnswer targets={option.targets} /> : <AxisOption colors={option} />}
-                {correct ? <Check size={18} aria-label="Poprawna odpowiedź" /> : wrongOption ? <X size={18} aria-label="Błędna odpowiedź" />
-                  : !currentAnswer && <span className="option-marker" aria-hidden="true" />}
-              </button>
-            })}</div>}
-            {active.kind === 'region' && <InterfaceExercise draftId={draftId} target={active.target} done={Boolean(currentAnswer)} onCheck={record} />}
-            {active.kind === 'match' && <MatchExercise draftId={draftId} done={Boolean(currentAnswer)} onCheck={record} />}
-            {active.kind === 'scene' && <SceneExercise draftId={draftId} goal={active.action} numericScale={active.numericScale} done={Boolean(currentAnswer)} onComplete={() => record(true)} />}
-            <div className={`feedback-reveal${currentAnswer ? ' feedback-open' : ''}`}>
-              <div className="feedback-content">
-                {currentAnswer && <div className={`explanation ${currentAnswer.correct ? 'feedback-correct' : 'feedback-incorrect'}`} role="status">
-                  <strong>{currentAnswer.correct ? <Check size={17} /> : <X size={16} />}{currentAnswer.correct ? 'Zaliczone' : 'Niezaliczone'}</strong><p>{active.explanation}</p>
-                </div>}
+            {active.kind === 'scene' ? <>
+              <header className="workspace-instructions">
+                <h1 id="active-question-title">{active.prompt}</h1>
+              </header>
+              <SceneExercise draftId={draftId} goal={active.action} numericScale={active.numericScale} done={Boolean(currentAnswer)} onComplete={() => record(true)} />
+              <footer className="workspace-answer">
+                {currentAnswer ? <>{feedback}{advanceButton}</>
+                  : <p className="workspace-shortcuts">Najedź na scenę lub kliknij ją, aby korzystać ze skrótów.</p>}
+              </footer>
+            </> : <>
+              <h1 id="active-question-title">{active.prompt}</h1>
+              {active.kind === 'choice' && <div className="options" aria-label="Odpowiedzi">{active.options.map((option, optionIndex) => {
+                const correct = currentAnswer && optionIndex === active.answer
+                const wrongOption = currentAnswer && !currentAnswer.correct && optionIndex === selected
+                const illustrated = typeof option !== 'string' && 'targets' in option
+                return <button className={`option ${selected === optionIndex ? 'selected' : ''} ${correct ? 'correct' : ''} ${wrongOption ? 'incorrect' : ''}`}
+                  key={typeof option === 'string' ? option : (illustrated ? option.targets : option).join('-')}
+                  disabled={Boolean(currentAnswer)} aria-pressed={selected === optionIndex} onClick={() => { setSelected(optionIndex); mainRef.current?.focus() }}>
+                  <kbd>{optionIndex + 1}</kbd>
+                  {typeof option === 'string' ? <span className="option-label">{option}</span>
+                    : illustrated ? <SnapTargetAnswer targets={option.targets} /> : <AxisOption colors={option} />}
+                  {correct ? <Check size={18} aria-label="Poprawna odpowiedź" /> : wrongOption ? <X size={18} aria-label="Błędna odpowiedź" />
+                    : !currentAnswer && <span className="option-marker" aria-hidden="true" />}
+                </button>
+              })}</div>}
+              {active.kind === 'region' && <InterfaceExercise draftId={draftId} target={active.target} done={Boolean(currentAnswer)} onCheck={record} />}
+              {active.kind === 'match' && <MatchExercise draftId={draftId} done={Boolean(currentAnswer)} onCheck={record} />}
+              <div className={`feedback-reveal${currentAnswer ? ' feedback-open' : ''}`}>
+                <div className="feedback-content">{feedback}</div>
               </div>
-            </div>
-            {(active.kind === 'choice' || active.kind === 'region' || currentAnswer) && <div className="question-actions quiz-actions">
-              {!currentAnswer && (active.kind === 'choice'
-                ? <p className="keyboard-hint"><span><kbd>1</kbd>{'\u2009–\u2009'}<kbd>4</kbd> wybierz</span><span><kbd>Enter</kbd> sprawdź</span></p>
-                : <p className="diagram-hint">Kliknij obszar, aby sprawdzić odpowiedź.</p>)}
-              {currentAnswer ? advanceButton : active.kind === 'choice' &&
-                <button className="button primary" disabled={selected === null} onClick={() => { confirm(); mainRef.current?.focus() }}>Sprawdź <ArrowRight size={17} /></button>}
-            </div>}
+              {(active.kind === 'choice' || active.kind === 'region' || currentAnswer) && <div className="question-actions quiz-actions">
+                {!currentAnswer && (active.kind === 'choice'
+                  ? <p className="keyboard-hint"><span><kbd>1</kbd>{'\u2009–\u2009'}<kbd>4</kbd> wybierz</span><span><kbd>Enter</kbd> sprawdź</span></p>
+                  : <p className="diagram-hint">Kliknij obszar, aby sprawdzić odpowiedź.</p>)}
+                {currentAnswer ? advanceButton : active.kind === 'choice' &&
+                  <button className="button primary" disabled={selected === null} onClick={() => { confirm(); mainRef.current?.focus() }}>Sprawdź <ArrowRight size={17} /></button>}
+              </div>}
+            </>}
           </motion.section>
           </AnimatePresence>
         </div>}

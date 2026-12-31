@@ -151,6 +151,11 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
   const scene = () => find(tree, node => node.type === drawing.SceneDrawing).props
   return {
     scene,
+    outliner(command, ...args) {
+      const { outliner } = tree.props
+      if (command) { outliner.props[command](...args); render() }
+      return tree.props.outliner.props
+    },
     moveReadout() {
       return find(tree, node => hasClass(node, 'viewport-move-readout'))?.props.children.props.children
     },
@@ -164,7 +169,7 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
         key, code, target: canvas, preventDefault: () => { prevented = true }, stopPropagation: () => { stopped = true }, ...modifiers,
       }
       listener?.(event)
-      if (!stopped) tree.props.onKeyDown(event)
+      if (!stopped) find(tree, node => hasClass(node, 'practice-scene')).props.onKeyDown(event)
       if (!deferRender) render()
       return prevented
     },
@@ -228,6 +233,31 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
     },
   }
 }
+
+test('Outliner shares selection and lifecycle with the viewport and keeps hidden objects out of selection', t => {
+  const viewport = mountViewport('scale')
+  t.after(viewport.close)
+  viewport.outliner('onSelect', new Set([2]), 2)
+  assert.equal(viewport.scene().activeId, 2)
+  viewport.pick(1)
+  assert.equal(viewport.outliner().activeId, 1)
+  viewport.outliner('onRename', 1, 'Cone')
+  assert.equal(viewport.scene().bodies.find(body => body.id === 1).name, 'Cone.001')
+
+  viewport.outliner('onVisibility', 1)
+  assert.deepEqual(viewport.scene().bodies.map(body => body.id), [2])
+  assert.equal(viewport.outliner().bodies.find(body => body.id === 1).hidden, true)
+  viewport.key('KeyA')
+  assert.deepEqual(viewport.outliner().bodies.filter(body => body.selected).map(body => body.id), [2])
+  viewport.outliner('onUndo')
+  assert.equal(viewport.scene().bodies.length, 2)
+
+  viewport.outliner('onSelect', new Set([1]), 1)
+  viewport.outliner('onDelete')
+  assert.deepEqual(viewport.outliner().bodies.map(body => body.id), [2])
+  viewport.outliner('onUndo')
+  assert.equal(viewport.scene().activeId, 1)
+})
 
 function pointOnCube(viewport) {
   const { bodies, view } = viewport.scene()

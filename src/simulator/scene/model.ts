@@ -14,6 +14,7 @@ export type SnapHit = {
 }
 export type Body = {
   id: number; shape: Shape; name: string; x: number; y: number; height?: number; scale: number; selected: boolean
+  hidden?: boolean
   vertexOffsets?: Record<string, VertexOffset>
   mesh?: VertexOffset[][]
   meshOffset?: VertexOffset

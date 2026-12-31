@@ -9,6 +9,8 @@ import { objectsInBox, selectionBounds } from '../scene/box-selection'
 import { meshScreenVertices, pickMeshElement } from '../scene/mesh-selection'
 import { shapes, type Shape } from '../scene/meshes'
 import { SceneDrawing } from '../scene/scene-drawing'
+import { SimulatorWorkspace } from '../workspace/editor-layout'
+import { Outliner } from '../workspace/outliner'
 import { addMeshPrimitive, deleteMeshElements, setMeshSelectionPosition } from '../commands/mesh'
 import { bodiesWithCopies, duplicateSelectedObjects, nextObjectName } from '../commands/duplicate'
 import { cursorAtPointer } from '../commands/cursor'
@@ -183,7 +185,8 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
   const suppressPick = useRef(false)
   const boxStart = useRef<{ point: Point; pointerId: number; usedShortcut: boolean } | null>(null)
   const wheelGesture = useRef<{ time: number; start: number } | null>(null)
-  const sceneBodies = bodiesWithCopies(bodies, vertexMove?.copies)
+  const visibleBodies = bodies.filter(body => !body.hidden)
+  const sceneBodies = bodiesWithCopies(visibleBodies, vertexMove?.copies)
   const selected = sceneBodies.find(body => body.selected && body.id === activeId) ?? sceneBodies.find(body => body.selected)
   const movePreview = vertexMove ? resolveVertexMove(vertexMove, selected) : null
   const adjustmentPreview = adjustment && adjustmentValue(adjustment)
@@ -195,7 +198,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
   if (vertexMove && movePreview?.offset.some(value => Math.abs(value) > 0.000001)) {
     rendered = sceneBodies.map(body => body.selected && (!editMode || body.id === selected?.id) ? applyMove(body, vertexMove, movePreview.offset) : body)
   } else if (adjustment && adjustmentPreview !== null) {
-    rendered = adjustSelection(bodies, selected, view, adjustment, adjustmentPreview, adjustmentPivot(adjustment), pivot === 'Individual Origins')
+    rendered = adjustSelection(visibleBodies, selected, view, adjustment, adjustmentPreview, adjustmentPivot(adjustment), pivot === 'Individual Origins')
   }
   const renderedSelection = rendered.find(body => body.id === selected?.id)
 
@@ -341,7 +344,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
       const point = vertex ? meshScreenVertices(movedBody, view, width, height).find(point => point.id === vertex)
         : bodyScreenPosition(movedBody, view, width, height)
       if (!point || point.x < 0 || point.x > width || point.y < 0 || point.y > height) {
-        setView(previous => frameBodies(previous, next, width / height))
+        setView(previous => frameBodies(previous, next.filter(body => !body.hidden), width / height))
       }
     }
     if (!editMode) {
@@ -710,6 +713,40 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
     setBodies(next)
   }
 
+  const canEditOutliner = isPresent && !editMode && !vertexMove && !adjustment && !menu && !boxSelectArmed
+
+  function selectFromOutliner(ids: Set<number>, nextActive?: number) {
+    if (!canEditOutliner || !ids.size && deselectRequiresShortcut) return
+    setBodies(bodies.map(body => ({ ...body, selected: !body.hidden && ids.has(body.id) })))
+    setActiveId(nextActive)
+    setSelectedVertices([])
+    enteredEdit.current = false
+    if (ids.size === 1) mark('select')
+  }
+
+  function toggleObjectVisibility(id: number) {
+    if (!canEditOutliner || deselectRequiresShortcut && selected?.id === id && !bodies.some(body => body.id !== id && body.selected)) return
+    change(bodies.map(body => body.id === id ? { ...body, hidden: !body.hidden, selected: false } : body))
+  }
+
+  function deleteSelectedObjects() {
+    if (!selected) return
+    change(bodies.filter(body => !body.selected))
+    setSelectedVertices([])
+    mark('delete')
+  }
+
+  function renameObject(body: Body, rawName: string) {
+    const newName = rawName.trim()
+    if (!newName || newName === body.name) return false
+    const used = new Set(bodies.filter(candidate => candidate.id !== body.id).map(candidate => candidate.name))
+    const name = nextObjectName(newName, used)
+    if (name === body.name) return false
+    change(bodies.map(candidate => candidate.id === body.id ? { ...candidate, name } : candidate))
+    if (body.id === 1) mark('rename')
+    return true
+  }
+
   function useMenu(next: Menu, anchor?: Point) {
     const stage = stageRef.current
     const canvas = stage?.querySelector('canvas')
@@ -758,17 +795,15 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
     } else if (menu === 'delete' && selected) {
       if (editMode) {
         change(bodies.map(body => body.id === selected.id ? deleteMeshElements(body, selectedVertices, deleteMode) : body))
-      } else change(bodies.filter(body => !body.selected))
-      setSelectedVertices([])
+        setSelectedVertices([])
+      } else deleteSelectedObjects()
     } else if (menu === 'rename' && selected) {
-      if (!input.trim() || input.trim() === selected.name) {
+      if (!renameObject(selected, input)) {
         setStatus('Wpisz inną nazwę obiektu.')
         return
       }
-      change(bodies.map(body => body.id === selected.id ? { ...body, name: input.trim() } : body))
-      if (selected.id === 1) mark('rename')
     } else return
-    if (menu !== 'rename' && !editMode) mark(menu)
+    if (menu === 'add' && !editMode) mark('add')
     closeMenu()
     return true
   }
@@ -783,7 +818,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
       const current = new Set(selectedVertices)
       setSelectedVertices(meshVertexIds(selected).filter(vertex => !current.has(vertex)))
     } else if (!editMode) {
-      const next = new Set(bodies.filter(body => !body.selected).map(body => body.id))
+      const next = new Set(visibleBodies.filter(body => !body.selected).map(body => body.id))
       if (!next.size && deselectRequiresShortcut) return
       setBodies(bodies.map(body => ({ ...body, selected: next.has(body.id) })))
     }
@@ -802,7 +837,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
       case 'frame':
       case 'home':
       case 'reset': {
-        const framed = action === 'frame' ? bodies.filter(body => body.selected) : bodies
+        const framed = action === 'frame' ? visibleBodies.filter(body => body.selected) : visibleBodies
         if (action === 'frame' && !framed.length) return
         const stage = stageRef.current
         const aspect = stage?.clientWidth && stage.clientHeight ? stage.clientWidth / stage.clientHeight : 16 / 9
@@ -814,8 +849,8 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
         break
       }
       case 'select':
-        if (!bodies.length) return
-        setBodies(bodies.map((body, index) => ({ ...body, selected: index === 0 })))
+        if (!visibleBodies.length) return
+        setBodies(bodies.map(body => ({ ...body, selected: body.id === visibleBodies[0].id })))
         break
       case 'all':
       case 'none':
@@ -823,7 +858,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
           setSelectedVertices(action === 'all' && selected ? meshVertexIds(selected) : [])
           return
         }
-        setBodies(bodies.map(body => ({ ...body, selected: action === 'all' })))
+        setBodies(bodies.map(body => ({ ...body, selected: action === 'all' && !body.hidden })))
         break
       case 'add':
         useMenu('add')
@@ -968,7 +1003,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
       const rect = event.currentTarget.getBoundingClientRect()
       event.preventDefault()
       suppressPick.current = true
-      setCursor(cursorAtPointer(bodies, cursor, view, rect.width, rect.height, event.clientX - rect.left, event.clientY - rect.top))
+      setCursor(cursorAtPointer(visibleBodies, cursor, view, rect.width, rect.height, event.clientX - rect.left, event.clientY - rect.top))
       return
     }
     if ((boxSelectArmed || event.pointerType !== 'touch') && event.button === 0) {
@@ -1084,7 +1119,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
         if (Math.hypot(end.x - start.point.x, end.y - start.point.y) < 4 && !start.usedShortcut) return
         suppressPick.current = true
         if (Math.hypot(end.x - start.point.x, end.y - start.point.y) < 4) return
-        const ids = objectsInBox(bodies, view, rect.width, rect.height, selectionBounds(start.point, end))
+        const ids = objectsInBox(visibleBodies, view, rect.width, rect.height, selectionBounds(start.point, end))
         const next = bodies.map(body => ({ ...body,
           selected: event.ctrlKey ? body.selected && !ids.has(body.id) : ids.has(body.id) || Boolean(event.shiftKey && body.selected),
         }))
@@ -1153,33 +1188,41 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
     ? searchCommands.filter(([, title]) => title.toLowerCase().includes(input.trim().toLowerCase())) : []
   const gizmoPoint = selected && transformPivot(pivot, sceneBodies, selected, cursor, editMode ? selectedVertices : undefined)
 
-  return <div ref={sceneRef} className="practice-scene" tabIndex={0} aria-label="Obszar treningowy 3D"
+  return <SimulatorWorkspace outliner={<Outliner bodies={bodies} activeId={selected?.id} editable={canEditOutliner}
+    onSelect={selectFromOutliner} onVisibility={toggleObjectVisibility} onDelete={deleteSelectedObjects} onUndo={() => perform('undo')}
+    onRename={(id, name) => {
+      const body = bodies.find(candidate => candidate.id === id)
+      if (canEditOutliner && body && !body.hidden) renameObject(body, name)
+    }} />}>
+  <div ref={sceneRef} className="practice-scene" tabIndex={0} aria-label="Obszar treningowy 3D"
     onPointerEnter={event => {
       if (isPresent && event.pointerType === 'mouse' && !(document.activeElement instanceof HTMLInputElement)) sceneRef.current?.focus({ preventScroll: true })
     }} onKeyDown={keyDown}>
     <div className="practice-bar">
-      <span className="viewport-editor-type" title="3D Viewport"><Box size={13} aria-hidden="true" /><ChevronDown size={9} aria-hidden="true" /></span>
-      <button className="viewport-mode" type="button" aria-keyshortcuts="Tab" aria-expanded={menu === 'mode'}
-        onClick={event => toggleHeaderMenu('mode', event?.currentTarget)}>
-        {editMode ? 'Edit Mode' : 'Object Mode'} <ChevronDown size={11} aria-hidden="true" />
-      </button>
-      {editMode && <div className="viewport-selection-modes" role="group" aria-label="Tryb zaznaczania siatki">
-        {meshSelectionModes.map((mode, index) => {
-          const { label, icon: Icon } = selectionControls[mode]
-          return <button key={mode} type="button" aria-label={label} aria-pressed={selectionMode === mode}
-            aria-keyshortcuts={String(index + 1)} title={`${label} (${index + 1})`} onClick={() => selectMeshMode(mode)}>
-            <Icon size={13} aria-hidden="true" />
-          </button>
-        })}
-      </div>}
-      <button className="viewport-header-menu" type="button" aria-expanded={menu === 'view' || menu === 'viewpoint'}
-        onClick={event => toggleHeaderMenu('view', event?.currentTarget)}>View</button>
-      <button className="viewport-header-menu" type="button" aria-expanded={menu === 'select'}
-        onClick={event => toggleHeaderMenu('select', event?.currentTarget)}>Select</button>
-      <button className="viewport-header-menu" type="button" aria-expanded={menu === 'add'}
-        onClick={event => toggleHeaderMenu('add', event?.currentTarget)}>Add</button>
-      <button className="viewport-header-menu" type="button" aria-expanded={sceneMenuOpen}
-        onClick={event => toggleHeaderMenu(editMode ? 'mesh' : 'object', event?.currentTarget)}>{sceneMenuLabel}</button>
+      <div className="viewport-primary-controls">
+        <span className="viewport-editor-type" title="3D Viewport"><Box size={13} aria-hidden="true" /><ChevronDown size={9} aria-hidden="true" /></span>
+        <button className="viewport-mode" type="button" aria-keyshortcuts="Tab" aria-expanded={menu === 'mode'}
+          onClick={event => toggleHeaderMenu('mode', event?.currentTarget)}>
+          {editMode ? 'Edit Mode' : 'Object Mode'} <ChevronDown size={11} aria-hidden="true" />
+        </button>
+        {editMode && <div className="viewport-selection-modes" role="group" aria-label="Tryb zaznaczania siatki">
+          {meshSelectionModes.map((mode, index) => {
+            const { label, icon: Icon } = selectionControls[mode]
+            return <button key={mode} type="button" aria-label={label} aria-pressed={selectionMode === mode}
+              aria-keyshortcuts={String(index + 1)} title={`${label} (${index + 1})`} onClick={() => selectMeshMode(mode)}>
+              <Icon size={13} aria-hidden="true" />
+            </button>
+          })}
+        </div>}
+        <button className="viewport-header-menu" type="button" aria-expanded={menu === 'view' || menu === 'viewpoint'}
+          onClick={event => toggleHeaderMenu('view', event?.currentTarget)}>View</button>
+        <button className="viewport-header-menu" type="button" aria-expanded={menu === 'select'}
+          onClick={event => toggleHeaderMenu('select', event?.currentTarget)}>Select</button>
+        <button className="viewport-header-menu" type="button" aria-expanded={menu === 'add'}
+          onClick={event => toggleHeaderMenu('add', event?.currentTarget)}>Add</button>
+        <button className="viewport-header-menu" type="button" aria-expanded={sceneMenuOpen}
+          onClick={event => toggleHeaderMenu(editMode ? 'mesh' : 'object', event?.currentTarget)}>{sceneMenuLabel}</button>
+      </div>
       <div className="viewport-transform-settings">
       <button className="viewport-header-menu viewport-setting" type="button"
         aria-label={`Transform Orientation: ${orientation}`} title="Transform Orientation"
@@ -1264,7 +1307,7 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
           }
           if (event.shiftKey && !menu) {
             const rect = event.currentTarget.getBoundingClientRect()
-            setCursor(cursorAtPointer(bodies, cursor, view, rect.width, rect.height, event.clientX - rect.left, event.clientY - rect.top))
+            setCursor(cursorAtPointer(visibleBodies, cursor, view, rect.width, rect.height, event.clientX - rect.left, event.clientY - rect.top))
             return
           }
           if (!menu) perform('context')
@@ -1274,9 +1317,10 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
           if (!isPresent || suppressPick.current || currentAdjustment.current) return
           if (menu) { closeMenu(); return }
           if (editMode || (deselectRequiresShortcut && id === null)) return
+          const clicked = visibleBodies.find(body => body.id === id)
+          if (id !== null && !clicked) return
           if (event?.shiftKey) {
             if (id === null) return
-            const clicked = bodies.find(body => body.id === id)
             const selectedNow = !clicked?.selected || selected?.id !== id
             if (!selectedNow && deselectRequiresShortcut && !bodies.some(body => body.id !== id && body.selected)) return
             setBodies(bodies.map(body => body.id === id ? { ...body, selected: selectedNow } : body))
@@ -1446,4 +1490,5 @@ function ScenePractice({ draftId, goal, numericScale, done, onComplete, restore,
     </div>
     {status && <p className="practice-status" role="status">{status}</p>}
   </div>
+  </SimulatorWorkspace>
 }
