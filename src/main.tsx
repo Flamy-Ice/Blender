@@ -5,10 +5,12 @@ import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight,
   LayoutGrid, RotateCcw, Trophy, X,
 } from 'lucide-react'
-import { lessonSections, questions, randomizeSession, wholeLessonQuestions, type Question } from './questions'
-import { SceneExercise } from './scene-exercise'
-import { AxisOption, InterfaceExercise, MatchExercise, SnapTargetAnswer } from './visual-exercises'
-import { courseModules } from './course'
+import { courseModules, lessonsByNumber, questions } from './course/catalog'
+import { wholeLessonQuestions } from './course/lesson-questions'
+import { randomizeSession } from './quiz/session'
+import type { Question } from './quiz/question'
+import { SceneExercise } from './simulator/viewport/scene-exercise'
+import { AxisOption, InterfaceExercise, MatchExercise, SnapTargetAnswer } from './quiz/visual-exercises'
 import './style.css'
 
 const questionMap = new Map(questions.map(question => [question.id, question]))
@@ -37,9 +39,8 @@ type CatalogLevel = 'modules' | 'lessons' | 'topics'
 type Session = { name: string; setId: string; items: Question[]; attempt?: string }
 const emptyProgress: Progress = { completed: 0, last: null, scores: {} }
 const storageKey = 'blender-na-pamiec-course-v1'
-const lastLesson = courseModules.reduce((count, module) => count + module.topics.length, 0)
-const modulesWithQuizzes = courseModules.map((module, index) => module.topics.some((_, topicIndex) =>
-  lessonSections[index * 10 + topicIndex + 1]?.some(section => section.questions.length > 0)))
+const modulesWithQuizzes = courseModules.map(module =>
+  module.lessons.some(lesson => lesson.topics.some(topic => topic.questions.length > 0)))
 function lessonFromSet(setId: string) {
   const match = /^lesson-(\d+)(?:-section-(\d+))?$/.exec(setId)
   return match ? { day: Number(match[1]), section: match[2] ? Number(match[2]) : null } : null
@@ -75,9 +76,10 @@ function App() {
   const currentAnswer = answers[index]
   const draftId = `${session?.attempt ?? 'previous'}:${active?.id ?? ''}`
   const activeLesson = session ? lessonFromSet(session.setId) : null
-  const activeModule = activeLesson ? courseModules[Math.floor((activeLesson.day - 1) / 10)] : undefined
-  const activeTopic = activeLesson && active
-    ? lessonSections[activeLesson.day]?.find(section => section.questions.some(question => question.id === active.id))
+  const activeCourse = activeLesson ? lessonsByNumber.get(activeLesson.day) : undefined
+  const activeModule = activeCourse?.module
+  const activeTopic = active && activeCourse
+    ? activeCourse.lesson.topics.find(section => section.questions.some(question => question.id === active.id))
     : undefined
   const result = progress.last
 
@@ -111,10 +113,11 @@ function App() {
 
   function openLesson(day: number | undefined) {
     setFadePageTransition(page === 'session')
-    if (day && day <= lastLesson) {
-      setSelectedModule(Math.floor((day - 1) / 10))
-      setFocusedLesson(day)
-      setCatalogLevel(lessonSections[day]?.some(section => section.questions.length) ? 'topics' : 'lessons')
+    const entry = day === undefined ? undefined : lessonsByNumber.get(day)
+    if (entry) {
+      setSelectedModule(entry.moduleIndex)
+      setFocusedLesson(entry.lesson.number)
+      setCatalogLevel(entry.lesson.topics.some(section => section.questions.length) ? 'topics' : 'lessons')
     } else setCatalogLevel('modules')
     setPage('quizzes')
   }
@@ -159,7 +162,7 @@ function App() {
   }
 
   const resultLesson = result ? lessonFromSet(result.setId) : null
-  const resultSections = resultLesson ? lessonSections[resultLesson.day] : undefined
+  const resultSections = resultLesson ? lessonsByNumber.get(resultLesson.day)?.lesson.topics : undefined
   const topicIndex = resultSections?.findIndex(section => section.number === resultLesson?.section) ?? -1
   const nextTopic = topicIndex >= 0
     ? resultSections?.find((section, index) => index > topicIndex && section.questions.length > 0)
@@ -303,12 +306,11 @@ function App() {
                 <h1 className="catalog-step-title" tabIndex={-1}><span className="catalog-title-number">{selectedModule + 1}.</span>{' '}
                   {courseModules[selectedModule].title.replace(/^Moduł \d+\.\s*/, '')}</h1>
               </header>
-              <ol className="catalog-rows" aria-label="Lekcje" start={selectedModule * 10 + 1}>
-                {courseModules[selectedModule].topics.map((topic, topicIndex) => {
-                  const day = selectedModule * 10 + topicIndex + 1
-                  const available = lessonSections[day]?.some(section => section.questions.length > 0)
-                  const label = <><span className="catalog-number">{String(day).padStart(2, '0')}</span><span>{topic}</span></>
-                  return <li key={topic}>
+              <ol className="catalog-rows" aria-label="Lekcje" start={courseModules[selectedModule].lessons[0]?.number}>
+                {courseModules[selectedModule].lessons.map(({ number: day, title, topics }) => {
+                  const available = topics.some(section => section.questions.length > 0)
+                  const label = <><span className="catalog-number">{String(day).padStart(2, '0')}</span><span>{title}</span></>
+                  return <li key={day}>
                     {available ? <button className="catalog-row" onClick={() => openLesson(day)}>
                       {label}<ChevronRight className="catalog-arrow" size={17} aria-hidden="true" />
                     </button> : <div className="catalog-row catalog-planned">{label}<span className="course-tba">TBA</span></div>}
@@ -316,8 +318,9 @@ function App() {
                 })}
               </ol>
             </> : focusedLesson && (() => {
-              const lesson = courseModules[selectedModule].topics[(focusedLesson - 1) % 10]
-              const sections = lessonSections[focusedLesson] ?? []
+              const entry = lessonsByNumber.get(focusedLesson)?.lesson
+              if (!entry) return null
+              const { title: lesson, topics: sections } = entry
               const items = wholeLessonQuestions(focusedLesson)
               return <>
                 <button className="text-button catalog-back" onClick={() => setCatalogLevel('lessons')}>

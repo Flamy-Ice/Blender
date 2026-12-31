@@ -1,0 +1,12 @@
+export const meshSelectionModes = ['vertex', 'edge', 'face'] as const
+export type MeshSelectionMode = typeof meshSelectionModes[number]
+export const moveAxes = ['X', 'Y', 'Z'] as const
+export type MoveAxis = typeof moveAxes[number]
+export type TransformOrientation = 'Global' | 'Local'
+export type TransformProperty = 'location' | 'rotation' | 'scale'
+export const pivotOptions = ['Median Point', 'Individual Origins', '3D Cursor', 'Active Element', 'Bounding Box Center'] as const
+export type PivotPoint = typeof pivotOptions[number]
+export type OriginCommand = 'origin-to-geometry' | 'geometry-to-origin' | 'origin-to-cursor'
+export const geometrySnapTargets = ['Vertex', 'Edge', 'Face'] as const
+export type GeometrySnapTarget = typeof geometrySnapTargets[number]
+export type SnapTarget = 'Increment' | 'Grid' | GeometrySnapTarget

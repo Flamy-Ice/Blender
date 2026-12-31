@@ -1,8 +1,12 @@
 import { useState } from 'react'
 import { Box, Camera, ChevronDown, Circle, Clock3, Eye, Layers3, Lightbulb, Play, Settings2 } from 'lucide-react'
-import { geometrySnapTargets, shuffle, type GeometrySnapTarget, type Region, type SnapTargetOption } from './questions'
+import { geometrySnapTargets, type GeometrySnapTarget } from '../simulator/scene/types'
+import type { Region, SnapTargetOption } from './question'
+import { shuffle } from './session'
 import { useExerciseDraft, useSaveExerciseDraft } from './exercise-draft'
-import { SceneDrawing, shapes, type Body, type Shape } from './scene-drawing'
+import { SceneDrawing } from '../simulator/scene/scene-drawing'
+import { shapes, type Shape } from '../simulator/scene/meshes'
+import type { Body } from '../simulator/scene/model'
 
 const demoBodies: Body[] = [{ id: 1, shape: 'Cube', name: 'Cube', x: 0, y: 0, scale: 1, selected: true }]
 const sketchLabels: Record<Region, string> = {

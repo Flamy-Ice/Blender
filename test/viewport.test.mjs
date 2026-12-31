@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import * as Three from 'three'
@@ -7,25 +7,57 @@ import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
 
+const sourceRoot = new URL('../src/', import.meta.url)
+const compiledSources = new Map()
+
 function loadSource(name, imports = {}) {
-  const url = new URL(`../src/${name}`, import.meta.url)
-  const source = readFileSync(url, 'utf8').replaceAll('import.meta.url', JSON.stringify(url.href))
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ESNext },
-  })
-  const exports = {}
-  new Function('require', 'exports', outputText)(id => imports[id] ?? require(id), exports)
-  return exports
+  const modules = new Map()
+  function load(url) {
+    if (modules.has(url.href)) return modules.get(url.href)
+    if (!compiledSources.has(url.href)) {
+      const source = readFileSync(url, 'utf8').replaceAll('import.meta.url', JSON.stringify(url.href))
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ESNext },
+      })
+      compiledSources.set(url.href, new Function('require', 'exports', outputText))
+    }
+    const exports = {}
+    modules.set(url.href, exports)
+    compiledSources.get(url.href)(id => {
+      if (Object.hasOwn(imports, id)) return imports[id]
+      if (id === 'three') return Three
+      if (!id.startsWith('.')) return require(id)
+      const source = ['.ts', '.tsx', '/index.ts'].map(suffix => new URL(id + suffix, url)).find(existsSync)
+      if (!source) throw new Error(`Missing source ${id} from ${url.href}`)
+      return load(source)
+    }, exports)
+    return exports
+  }
+  return load(new URL(name, sourceRoot))
 }
 
 const width = 720
 const height = 405
-const course = loadSource('course.ts')
-const questions = loadSource('questions.ts', { './course': course })
-const depthDrawing = loadSource('scene-depth.ts')
-const drawing = loadSource('scene-drawing.tsx', {
-  three: Three, './scene-depth': depthDrawing, './scene-meshes': loadSource('scene-meshes.ts', { three: Three }),
-})
+const course = loadSource('course/catalog.ts')
+const depthDrawing = loadSource('simulator/scene/depth.ts')
+const questions = {
+  lessonSections: Object.fromEntries([...course.lessonsByNumber]
+    .filter(([, { lesson }]) => lesson.topics.length).map(([number, { lesson }]) => [number, lesson.topics])),
+  ...loadSource('course/lesson-questions.ts'),
+  ...loadSource('quiz/session.ts'),
+  ...loadSource('simulator/exercises/goals.ts'),
+  ...loadSource('simulator/scene/types.ts'),
+}
+const drawing = {
+  ...loadSource('simulator/scene/scene-drawing.tsx'),
+  ...loadSource('simulator/scene/model.ts'),
+  ...loadSource('simulator/scene/camera.ts'),
+  ...loadSource('simulator/scene/movement-projection.ts'),
+  ...loadSource('simulator/scene/mesh-selection.ts'),
+  ...loadSource('simulator/commands/transforms.ts'),
+  ...loadSource('simulator/commands/snapping.ts'),
+  ...loadSource('simulator/commands/origin.ts'),
+}
 
 function find(node, predicate) {
   if (!node || typeof node !== 'object') return undefined
@@ -69,7 +101,7 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
       if (type === 'pointermove' && outsideMove === handler) outsideMove = undefined
     },
   }
-  const { SceneExercise } = loadSource('scene-exercise.tsx', {
+  const { SceneExercise } = loadSource('simulator/viewport/scene-exercise.tsx', {
     react: {
       useState(initial) {
         const index = hookIndex++
@@ -84,9 +116,8 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
       useLayoutEffect(effect) { effects.push(effect) },
     },
     'motion/react': { useIsPresent: () => present },
-    './questions': questions,
-    './scene-drawing': drawing,
-    './exercise-draft': {
+    '../scene/scene-drawing': drawing,
+    '../../quiz/exercise-draft': {
       useExerciseDraft: (_, initial, restore) => restore === false ? initial() : draft ?? initial(),
       useSaveExerciseDraft: (_, state) => { snapshot = state },
     },
@@ -148,7 +179,7 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
       outsideMove({ clientX: x + 30, clientY: y + 50, target: new Node(), isPrimary: true, pointerType: 'mouse' })
       render()
     },
-    pick(id) { scene().onPick(id); render() },
+    pick(id, options) { scene().onPick(id, options); render() },
     contextMenu() { scene().onContextMenu({ preventDefault() {} }); render() },
     wheel(deltaY) { scene().onWheel({ deltaY, deltaMode: 0, preventDefault() {} }); render() },
     click(label) {
@@ -158,20 +189,25 @@ function mountViewport(goal, { draft = null, numericScale } = {}) {
       render()
     },
     menuButton(label) {
-      const button = find(tree, node => node.type === 'button' &&
-        [node.props.children].flat().some(part => typeof part === 'string' && part.trim() === label))
+      const byLabel = node => node.type === 'button' &&
+        [node.props.children].flat().some(part => typeof part === 'string' && part.trim() === label)
+      const popup = find(tree, node => hasClass(node, 'viewport-popup'))
+      const button = find(popup, byLabel) ?? find(tree, byLabel)
       assert.ok(button, label)
       button.props.onClick()
       render()
     },
-    setDimension(axis, value) {
-      const panel = find(tree, node => typeof node.type === 'function' && node.props?.onSetDimension)
+    setItemValue(label, value) {
+      const panel = find(tree, node => typeof node.type === 'function' && node.props?.onSetTransform)
+      assert.ok(panel)
       const content = panel.type(panel.props)
       assert.ok(hasClass(content, 'practice-item'))
-      const input = find(content, node => node.props?.['aria-label'] === `Dimensions ${axis}`)
+      const input = find(content, node => node.props?.['aria-label'] === label)
+      assert.ok(input, label)
       input.props.onKeyDown({ key: 'Enter', currentTarget: { value, blur() {} }, preventDefault() {}, stopPropagation() {} })
       render()
     },
+    setDimension(axis, value) { this.setItemValue(`Dimensions ${axis}`, value) },
     setAbsoluteSnap() {
       const checkbox = find(tree, node => node.type === 'input' && node.props.type === 'checkbox')
       checkbox.props.onChange({ target: { checked: true } })
@@ -270,6 +306,7 @@ test('topics and whole lessons shuffle questions within each phase and preserve 
         const simulation = items.filter(question => question.kind === 'scene')
         const originalItems = structuredClone(items)
         const session = questions.randomizeSession(items)
+        assert.ok(theory.length && (visual.length || simulation.length), name)
 
         // A zero draw moves the first item to the end of each Fisher–Yates shuffle.
         const expected = [theory, visual, simulation].flatMap(group => [...group.slice(1), ...group.slice(0, 1)])
@@ -298,6 +335,7 @@ function renderSceneCanvas(t, props) {
   let segments = 0
   let layer
   let axisPath
+  const paths = new Map()
   stub('window', { devicePixelRatio: 2 })
   stub('requestAnimationFrame', callback => { frame = callback; return 1 })
   stub('cancelAnimationFrame', () => {})
@@ -310,15 +348,17 @@ function renderSceneCanvas(t, props) {
   })
   const context = {
     clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, save() {}, restore() {}, setLineDash() {},
-    stroke(path) { if (path && this.strokeStyle === '#ff899d') axisPath = path },
+    stroke(path) {
+      if (!path) return
+      paths.set(this.strokeStyle, path)
+      if (this.strokeStyle === '#ff899d') axisPath = path
+    },
     getImageData(_x, _y, width, height) { return { width, height, data: new Uint8ClampedArray(width * height * 4) } },
     putImageData(image) { layer = image },
     fill() {},
     arc(...points) { assert.ok(points.every(Number.isFinite)) },
   }
-  const { SceneDrawing } = loadSource('scene-drawing.tsx', {
-    three: Three, './scene-meshes': loadSource('scene-meshes.ts', { three: Three }),
-    './scene-depth': depthDrawing,
+  const { SceneDrawing } = loadSource('simulator/scene/scene-drawing.tsx', {
     react: { useRef: current => ({ current }), useLayoutEffect: effect => effects.push(effect) },
   })
   let picked
@@ -332,13 +372,22 @@ function renderSceneCanvas(t, props) {
   t.after(() => cleanup.forEach(dispose => dispose()))
   frame()
   return {
-    layer, segments, axisPath,
+    layer, segments, axisPath, paths,
     pick({ x, y }) {
       element.props.onClick({ currentTarget: canvas, clientX: x, clientY: y })
       return picked
     },
   }
 }
+
+test('front orthographic shows a vertical Z grid axis and a horizontal X axis', t => {
+  const view = drawing.setViewpoint(drawing.defaultView, 'front')
+  const { paths } = renderSceneCanvas(t, { bodies: [], view })
+  const [[zx1, zy1], [zx2, zy2]] = paths.get('#4b78ad').points
+  const [[xx1, xy1], [xx2, xy2]] = paths.get('#9e494b').points
+  assert.ok(Math.abs(zx1 - zx2) < 1e-8 && Math.abs(zy1 - zy2) > 10)
+  assert.ok(Math.abs(xy1 - xy2) < 1e-8 && Math.abs(xx1 - xx2) > 10)
+})
 
 test('canvas rendering stays finite and grid density is bounded when framing a large deformation', t => {
   const body = drawing.moveMeshPoint({ shape: 'Cube', x: 0, y: 0, scale: 1, selected: true }, '1,-1,-1', 'Z', 250)
@@ -411,7 +460,6 @@ test('a viewpoint task also supports object movement and mesh editing without gr
   assert.equal(viewport.draft().bodies[0].scale, 1)
   assert.equal(Object.keys(viewport.draft().bodies[0].vertexOffsets).length, 8)
   viewport.key('KeyA', { shiftKey: true })
-  viewport.menuButton('Mesh')
   viewport.menuButton('Plane')
   assert.equal(viewport.draft().bodies.length, 2)
   assert.equal(viewport.draft().bodies[0].mesh.length, 7)
@@ -490,14 +538,90 @@ test('scale keeps its selection during the operation and accepts numpad Enter', 
   t.after(viewport.close)
   viewport.key('KeyS', { key: 's' })
   viewport.key('KeyX', { key: 'x' })
-  assert.equal(viewport.draft().menu, 'scale')
+  assert.equal(viewport.draft().adjustment.axis, 'X')
+  viewport.key('KeyX', { key: 'x' })
+  viewport.key('KeyX', { key: 'x' })
+  assert.equal(viewport.draft().adjustment.axis, null)
   for (const digit of ['1', ',', '.', '5']) viewport.key(digit)
-  assert.equal(viewport.draft().input, '1,5')
+  assert.equal(viewport.draft().adjustment.input, '1,5')
   viewport.key('NumpadEnter', { key: 'Enter' })
   assert.equal(viewport.completions(), 1)
   assert.equal(viewport.draft().bodies[0].scale, 1.5)
   viewport.key('KeyZ', { ctrlKey: true })
   assert.equal(viewport.draft().bodies[0].scale, 1)
+})
+
+test('a saved scale exercise restores its preview from the previous draft format', t => {
+  const original = mountViewport('confirm')
+  const draft = { ...original.draft(), adjustment: undefined, menu: 'scale', input: '', mouseScale: 1.4 }
+  original.close()
+  const restored = mountViewport('confirm', { draft })
+  t.after(restored.close)
+  assert.equal(restored.scene().bodies[0].scale, 1.4)
+  restored.key('Enter')
+  assert.equal(restored.draft().bodies[0].scale, 1.4)
+  assert.equal(restored.completions(), 1)
+})
+
+test('a viewpoint exercise offers object transforms, Dimensions, Snap and duplication without grading them', t => {
+  const viewport = mountViewport('orbit')
+  t.after(viewport.close)
+  viewport.pick(1)
+  viewport.key('KeyN')
+  viewport.setDimension('X', '4')
+  assert.equal(drawing.bodyDimensions(viewport.draft().bodies[0])[0], 4)
+
+  viewport.menuButton('Object')
+  viewport.menuButton('Transform')
+  viewport.menuButton('Rotate')
+  viewport.key('KeyZ')
+  viewport.key('4')
+  viewport.key('5')
+  viewport.key('Enter')
+  assert.ok(Math.abs(drawing.bodyTransformValues(viewport.draft().bodies[0]).rotation[2] - 45) < 1e-8)
+  viewport.menuButton('Object')
+  viewport.menuButton('Clear')
+  viewport.menuButton('Rotation')
+  assert.ok(drawing.bodyTransformValues(viewport.draft().bodies[0]).rotation.every(value => value === 0))
+
+  viewport.key('Tab', { shiftKey: true })
+  assert.equal(viewport.draft().snapEnabled, true)
+  viewport.contextMenu()
+  viewport.menuButton('Duplicate Objects')
+  viewport.key('Escape')
+  assert.ok(viewport.draft().bodies.some(body => body.sourceId === 1))
+  assert.equal(viewport.completions(), 0)
+})
+
+test('Box Select in Object Mode can select a body through the Select menu', t => {
+  const viewport = mountViewport('select')
+  t.after(viewport.close)
+  viewport.menuButton('Select')
+  viewport.menuButton('Box Select')
+  const { bodies, view } = viewport.scene()
+  const { x, y } = drawing.bodyScreenPosition(bodies[0], view, width, height)
+  viewport.pointer('onPointerDown', x - 8, y - 8)
+  viewport.pointer('onPointerMove', x + 8, y + 8)
+  viewport.pointer('onPointerUp', x + 8, y + 8, { type: 'pointerup' })
+  assert.deepEqual(viewport.draft().bodies.filter(body => body.selected).map(body => body.id), [bodies[0].id])
+  assert.equal(viewport.completions(), 1)
+})
+
+test('rotation in Edit Mode changes selected vertices and keeps object Rotation', t => {
+  const viewport = mountViewport('enter-object-mode')
+  t.after(viewport.close)
+  viewport.key('KeyA')
+  viewport.menuButton('Mesh')
+  viewport.menuButton('Transform')
+  viewport.menuButton('Rotate')
+  viewport.key('KeyZ')
+  viewport.key('9')
+  viewport.key('0')
+  viewport.key('Enter')
+  const body = viewport.draft().bodies[0]
+  assert.equal(Object.keys(body.vertexOffsets).length, 8)
+  assert.deepEqual(drawing.bodyTransformValues(body).rotation, [0, 0, 0])
+  assert.equal(viewport.completions(), 0)
 })
 
 const shortcutChecks = [
@@ -607,7 +731,7 @@ test('lesson 2 shortcut topic contains one practical exercise for each key or ax
   const topic = questions.lessonSections[2].at(-1)
   assert.equal(topic.title, 'Skróty')
   assert.equal(topic.number, 6)
-  assert.deepEqual(topic.questions.map(question => question.action), [
+  assert.deepEqual(topic.questions.filter(question => question.kind === 'scene').map(question => question.action), [
     'shortcut-tab', 'shortcut-select-vertex', 'shortcut-select-edge', 'shortcut-select-face', 'shortcut-extend-selection',
     'shortcut-box-select', 'shortcut-xray', 'shortcut-grab', 'shortcut-grab-X', 'shortcut-grab-Y', 'shortcut-grab-Z',
   ])
@@ -621,6 +745,8 @@ test('whole lessons omit repeated tasks while keeping distinct practice and topi
   assert.ok(first.some(question => question.kind === 'region' && question.target === 'viewport'))
   assert.equal(first.filter(question => ['l01-viewport', 'l01-ui-viewport'].includes(question.id)).length, 1)
   assert.equal(first.filter(question => ['l01-location', 'l01-item-location'].includes(question.id)).length, 1)
+  assert.ok(questions.lessonSections[1][0].questions.some(question => question.action === 'right'))
+  assert.ok(first.some(question => question.id === 'l01-s4-right'))
 
   const second = questions.wholeLessonQuestions(2)
   assert.deepEqual(second.filter(question => question.action?.startsWith('shortcut-')).map(question => question.action), [
@@ -629,6 +755,14 @@ test('whole lessons omit repeated tasks while keeping distinct practice and topi
   for (const action of ['enter-edit-mode', 'enter-object-mode', 'mesh-vertex', 'xray-enable', 'xray-visible', 'xray-all', 'move-vertex-X', 'move-vertex-X-2']) {
     assert.ok(second.some(question => question.action === action), action)
   }
+})
+
+test('identical choices with reordered options collapse while different goals stay in the set', () => {
+  const choice = { id: 'one', kind: 'choice', prompt: 'Co zmienia G?', options: ['Położenie', 'Skalę'], answer: 0 }
+  const same = { ...choice, id: 'two', prompt: 'Co  zmienia G?', options: ['Skalę', 'Położenie'], answer: 1 }
+  const scale = { id: 'three', kind: 'scene', action: 'scale', prompt: 'Przeskaluj obiekt.', numericScale: 2 }
+  const triple = { ...scale, id: 'four', numericScale: 3 }
+  assert.deepEqual(questions.deduplicateQuestions([choice, same, scale, triple]), [choice, scale, triple])
 })
 
 test('lesson 3 includes all eight transform topics and their exercises', () => {
@@ -1145,6 +1279,13 @@ test('only Alt+A clears the selection during the lesson 1 deselect exercise', t 
   t.after(viewport.close)
   viewport.pick(null)
   assert.ok(viewport.draft().bodies.every(body => body.selected))
+  viewport.menuButton('Select')
+  viewport.menuButton('None')
+  assert.ok(viewport.draft().bodies.every(body => body.selected))
+  viewport.key('KeyB')
+  viewport.pointer('onPointerDown', 1, 1)
+  viewport.pointer('onPointerUp', 10, 10, { type: 'pointerup' })
+  assert.ok(viewport.draft().bodies.every(body => body.selected))
   assert.equal(viewport.completions(), 0)
   viewport.key('KeyA', { altKey: true })
   assert.ok(viewport.draft().bodies.every(body => !body.selected))
@@ -1155,10 +1296,90 @@ test('the Tab shortcut exercise distinguishes keyboard use from the toolbar', t 
   const viewport = mountViewport('shortcut-tab')
   t.after(viewport.close)
   viewport.menuButton('Object Mode')
+  assert.equal(viewport.scene().editMode, false)
+  viewport.menuButton('Edit Mode')
   assert.equal(viewport.scene().editMode, true)
   assert.equal(viewport.completions(), 0)
   viewport.key('Tab')
   viewport.key('Tab')
+  assert.equal(viewport.completions(), 1)
+})
+
+test('adding a primitive honors the 3D Cursor picked with the toolbar and assigns the native name suffix', t => {
+  const viewport = mountViewport('add')
+  t.after(viewport.close)
+  viewport.key('Numpad7')
+  const { bodies, view } = viewport.scene()
+  const { x, y } = drawing.bodyScreenPosition(bodies[0], view, width, height)
+  viewport.click('Cursor')
+  viewport.pointer('onPointerDown', x, y)
+  const cursor = viewport.draft().cursor
+  assert.equal(cursor.length, 3)
+  assert.ok(cursor[1] > 1.5)
+  viewport.key('KeyA', { shiftKey: true })
+  viewport.menuButton('Mesh')
+  viewport.menuButton('Cube')
+  const added = viewport.draft().bodies.at(-1)
+  assert.deepEqual([added.x, added.height, added.y], cursor)
+  assert.equal(added.name, 'Cube.001')
+  assert.equal(viewport.completions(), 1)
+})
+
+test('Item edits the active object and uses vertex coordinates in Edit Mode', t => {
+  const viewport = mountViewport('orbit')
+  t.after(viewport.close)
+  viewport.pick(1)
+  viewport.pick(2, { shiftKey: true })
+  assert.equal(viewport.draft().activeId, 2)
+  viewport.key('KeyN')
+  viewport.setItemValue('Location X', '3,5 m')
+  viewport.setItemValue('Rotation Z', '30')
+  viewport.setItemValue('Scale Y', '2')
+  const [unaffected, edited] = viewport.draft().bodies
+  assert.notEqual(unaffected.x, 3.5)
+  assert.equal(edited.x, 3.5)
+  assert.ok(Math.abs(drawing.bodyTransformValues(edited).rotation[2] - 30) < 1e-8)
+  assert.ok(Math.abs(drawing.bodyTransformValues(edited).scale[1] - 2) < 1e-8)
+  viewport.key('Tab')
+  viewport.setItemValue('Median X', '3')
+  const editedMesh = viewport.draft().bodies[1]
+  assert.equal(editedMesh.x, 3.5)
+  assert.ok(Object.keys(editedMesh.vertexOffsets).length > 0)
+  assert.equal(viewport.completions(), 0)
+})
+
+test('object scaling uses a shared median pivot until Individual Origins is selected', t => {
+  const viewport = mountViewport('orbit')
+  t.after(viewport.close)
+  const start = viewport.draft().bodies.map(body => body.x)
+  const median = (start[0] + start[1]) / 2
+  viewport.key('KeyA')
+  viewport.key('KeyS')
+  viewport.key('Digit2', { key: '2' })
+  viewport.key('Enter')
+  const expanded = viewport.draft().bodies.map(body => body.x)
+  expanded.forEach((value, index) => assert.ok(Math.abs(value - (2 * start[index] - median)) < 1e-8))
+  viewport.click('Transform Pivot Point: Median Point')
+  viewport.menuButton('Individual Origins')
+  viewport.key('KeyS')
+  viewport.key('Digit2', { key: '2' })
+  viewport.key('Enter')
+  assert.deepEqual(viewport.draft().bodies.map(body => body.x), expanded)
+})
+
+test('View menu and keypad share opposite orthographic views without completing the requested front view', t => {
+  const viewport = mountViewport('front')
+  t.after(viewport.close)
+  viewport.menuButton('View')
+  viewport.menuButton('Viewpoint')
+  viewport.menuButton('Back')
+  assert.equal(viewport.scene().view.ortho, true)
+  assert.equal(viewport.scene().view.azimuth, Math.PI)
+  assert.equal(viewport.completions(), 0)
+  viewport.key('Numpad3', { ctrlKey: true })
+  assert.equal(viewport.scene().view.azimuth, -Math.PI / 2)
+  viewport.key('Numpad1')
+  assert.equal(viewport.scene().view.azimuth, 0)
   assert.equal(viewport.completions(), 1)
 })
 
@@ -1332,7 +1553,10 @@ test('switching from free G to an axis preserves the component on that axis', t 
   viewport.key('KeyX')
   assert.deepEqual(viewport.scene().bodies[0].vertexOffsets[point.id], [x, 0, 0])
   viewport.key('KeyX')
+  assert.equal(viewport.draft().vertexMove.constraintOrientation, 'Local')
   assert.deepEqual(viewport.scene().bodies[0].vertexOffsets[point.id], [x, 0, 0])
+  viewport.key('KeyX')
+  assert.equal(viewport.draft().vertexMove.axis, null)
   viewport.key('Enter')
   assert.equal(viewport.completions(), 0)
 })
@@ -1452,7 +1676,7 @@ test('scene drafts save after idle time and immediately when the page becomes hi
     if (oldStorage) Object.defineProperty(globalThis, 'localStorage', oldStorage)
     else delete globalThis.localStorage
   })
-  const draft = loadSource('exercise-draft.ts', {
+  const draft = loadSource('quiz/exercise-draft.ts', {
     react: { useLayoutEffect: effect => { cleanup = effect() }, useState: initial => [initial()] },
   })
   draft.useSaveExerciseDraft('scene', { editMode: true })
@@ -1469,8 +1693,8 @@ test('scene drafts save after idle time and immediately when the page becomes hi
   assert.equal(events.size, 0)
 })
 
-for (const kind of ['choice', 'region']) {
-  test(`interface quiz shares navigation, progress, card and feedback (${kind})`, t => {
+for (const [kind, correct] of [['choice', true], ['choice', false], ['region', true], ['region', false]]) {
+  test(`interface quiz shares navigation, progress, card and feedback (${kind}, correct: ${correct})`, t => {
     const mainSlots = []
     const visualSlots = []
     let slots, index
@@ -1507,15 +1731,21 @@ for (const kind of ['choice', 'region']) {
       if (oldStorage) Object.defineProperty(globalThis, 'localStorage', oldStorage)
       else delete globalThis.localStorage
     })
-    const visual = loadSource('visual-exercises.tsx', {
-      react, './questions': questions, './scene-drawing': drawing,
+    const visual = loadSource('quiz/visual-exercises.tsx', {
+      react, '../simulator/scene/scene-drawing': drawing,
       './exercise-draft': { useExerciseDraft: (_, initial) => initial(), useSaveExerciseDraft() {} },
     })
     let root
     loadSource('main.tsx', {
-      react, './course': course, './style.css': {},
-      './questions': { ...questions, lessonSections: { 1: [topic] } },
-      './scene-exercise': {}, './visual-exercises': visual,
+      react, './style.css': {},
+      './course/catalog': {
+        ...course,
+        lessonsByNumber: new Map([[1, {
+          ...course.lessonsByNumber.get(1),
+          lesson: { ...course.lessonsByNumber.get(1).lesson, topics: [topic] },
+        }]]),
+      },
+      './simulator/viewport/scene-exercise': {}, './quiz/visual-exercises': visual,
       'react-dom/client': { createRoot: () => ({ render(element) { root = element } }) },
       'motion/react': {
         AnimatePresence: 'motion-presence', MotionConfig: 'motion-config', useReducedMotion: () => true,
@@ -1545,15 +1775,17 @@ for (const kind of ['choice', 'region']) {
       const options = byClass(tree, 'options').props.children
       assert.equal(options.length, 4)
       assert.ok(options.every(option => !option.props.disabled))
-      const correct = options.find(option => byClass(option, 'option-label')?.props.children === question.options[question.answer])
-      assert.ok(correct)
-      correct.props.onClick()
+      const option = options.find(candidate =>
+        (byClass(candidate, 'option-label')?.props.children === question.options[question.answer]) === correct)
+      assert.ok(option)
+      option.props.onClick()
       byClass(render(), 'quiz-actions').props.children[1].props.onClick()
     } else {
       const diagram = find(tree, node => node.type === visual.InterfaceExercise)
       slots = visualSlots
       index = 0
-      const region = byClass(diagram.type(diagram.props), `sketch-${question.target}`)
+      const target = correct ? question.target : question.target === 'outliner' ? 'timeline' : 'outliner'
+      const region = byClass(diagram.type(diagram.props), `sketch-${target}`)
       assert.equal(region.props.disabled, false)
       region.props.onClick()
     }
@@ -1561,7 +1793,7 @@ for (const kind of ['choice', 'region']) {
     tree = render()
     assert.ok(byClass(tree, 'quiz-back'))
     assert.equal(byClass(tree, 'progress-track').props['aria-valuenow'], 1)
-    assert.ok(byClass(tree, 'feedback-correct'))
+    assert.ok(byClass(tree, correct ? 'feedback-correct' : 'feedback-incorrect'))
     assert.ok(byClass(tree, 'quiz-actions'))
     if (kind === 'choice') {
       assert.ok(byClass(tree, 'options').props.children.every(option => option.props.disabled))
